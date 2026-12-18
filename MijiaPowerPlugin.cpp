@@ -352,7 +352,7 @@ const wchar_t* CMijiaPowerPlugin::GetInfo(PluginInfoIndex index) {
     case TMI_AUTHOR:      return L"MijiaPlug";
     case TMI_COPYRIGHT:   return L"2024 MijiaPlug";
     case TMI_URL:         return L"";
-    case TMI_VERSION:     return L"1.4.0";
+    case TMI_VERSION:     return L"1.4.1";
     default:              return L"";
     }
 }
@@ -557,11 +557,10 @@ void CMijiaPowerPlugin::OpenDashboard(HWND hParent) {
 }
 
 // ─── 插件命令（右键菜单）───
-int CMijiaPowerPlugin::GetCommandCount() { return 2; }
+int CMijiaPowerPlugin::GetCommandCount() { return 1; }
 
 const wchar_t* CMijiaPowerPlugin::GetCommandName(int command_index) {
-    if (command_index == 0) return L"查看图表 / 电量";
-    if (command_index == 1) return L"空调控制面板";
+    if (command_index == 0) return L"打开控制面板";
     return nullptr;
 }
 
