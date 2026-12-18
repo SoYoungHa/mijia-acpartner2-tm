@@ -44,11 +44,12 @@ using namespace Gdiplus;
 
 // 卡片位置（逻辑坐标，96 DPI 基准）
 struct Card { int x, y, w, h; };
+// 统一规则：卡片内边距 16，标题高 20，标题下留 8，卡片之间间隔 12
 static const Card CARDS[4] = {
-    { 15,  16, 474, 168 },
-    { 15, 194, 474, 150 },
-    { 15, 354, 474,  84 },
-    { 15, 448, 474,  76 },
+    { 15,  16, 474, 188 },
+    { 15, 216, 474, 150 },
+    { 15, 378, 474,  80 },
+    { 15, 470, 474,  86 },
 };
 
 struct Palette {
@@ -73,14 +74,14 @@ static void InitPalette() {
     g_pal.dark = IsSystemDark();
     if (g_pal.dark) {
         g_pal.bg = RGB(30,30,36);      g_pal.card = RGB(46,46,54);
-        g_pal.border = RGB(60,60,70);  g_pal.field = RGB(40,40,47);
+        g_pal.border = RGB(60,60,70);  g_pal.field = g_pal.card;
         g_pal.fieldBorder = RGB(84,84,98);
         g_pal.text = RGB(232,234,240); g_pal.sub = RGB(150,154,166);
         g_pal.accent = RGB(38,194,188); g_pal.danger = RGB(240,110,100);
         g_pal.btnPressed = RGB(72,72,84);
     } else {
         g_pal.bg = RGB(244,245,247);   g_pal.card = RGB(255,255,255);
-        g_pal.border = RGB(216,222,230); g_pal.field = RGB(249,250,251);
+        g_pal.border = RGB(216,222,230); g_pal.field = g_pal.card;
         g_pal.fieldBorder = RGB(196,203,214);
         g_pal.text = RGB(28,30,36);    g_pal.sub = RGB(108,114,128);
         g_pal.accent = RGB(0,121,117); g_pal.danger = RGB(196,60,50);
@@ -108,6 +109,8 @@ struct DlgState {
     // 控件的逻辑坐标，屏幕缩放比例变化时据此重新排布
     struct Item { HWND hwnd; int x, y, w, h; bool title; };
     std::vector<Item> items;
+    struct Rect { int x, y, w, h; };
+    std::vector<Rect> fields;   // 输入区域（含内边距），边框和底色由窗口自绘
 };
 
 static void ApplyLayout(HWND hWnd, DlgState* st, UINT dpi);
@@ -143,8 +146,6 @@ static void CreateGdi(DlgState* st, UINT dpi) {
 static void ApplyLayout(HWND hWnd, DlgState* st, UINT dpi) {
     CreateGdi(st, dpi);
     auto S = [dpi](int v) { return MulDiv(v, dpi, 96); };
-    // 下拉框的行高只能在调整窗口尺寸之前设置
-    if (IsWindow(st->hComboDecimal)) SendMessageW(st->hComboDecimal, CB_SETITEMHEIGHT, (WPARAM)-1, S(22));
     for (const auto& it : st->items) {
         if (!IsWindow(it.hwnd)) continue;
         SendMessageW(it.hwnd, WM_SETFONT, (WPARAM)(it.title ? st->hFontTitle : st->hFont), FALSE);
@@ -211,56 +212,63 @@ static void CreateControls(HWND hWnd, DlgState* st) {
         }
         return hw;
     };
-    const DWORD edit = ES_AUTOHSCROLL;   // 边框由窗口自绘，不用系统 WS_BORDER
+    const DWORD edit = ES_AUTOHSCROLL;   // 边框和底色由窗口自绘
     const DWORD check = BS_AUTOCHECKBOX;
-    const int titleH = 20;   // 标题框比下方输入框的上边框略高，避免遮住边框
+    const DWORD label = SS_CENTERIMAGE | SS_NOPREFIX;   // 标签文字与同行控件垂直居中
+    const int ROW = 30;    // 行高
+    const int PAD = 5;    // 输入区域的上下内边距
+    const int INSET = 10; // 左右内边距
+    // 单行编辑控件的文字总是贴着控件顶部，所以把控件做矮，放进更高的“输入区域”里居中
+    auto addField = [&](int x, int y, int w, int id, DWORD extra = 0) {
+        st->fields.push_back({ x, y, w, ROW });
+        return addCtrl(L"EDIT", L"", edit | extra, x + INSET, y + PAD, w - 2 * INSET, ROW - 2 * PAD, id);
+    };
 
     // ─── 设备设置 ───
-    addCtrl(L"STATIC", L"设备设置", SS_LEFT | SS_NOPREFIX, 31, 26, 200, titleH, IDC_TITLE_DEVICE, st->hFontTitle);
-    addCtrl(L"STATIC", L"设备 IP", 0, 31, 50, 80, 28, 0);
-    st->hEditIp = addCtrl(L"EDIT", L"", edit, 115, 50, 350, 28, IDC_EDIT_IP);
+    addCtrl(L"STATIC", L"设备设置", SS_LEFT | SS_NOPREFIX, 31, 28, 200, 20, IDC_TITLE_DEVICE, st->hFontTitle);
+    addCtrl(L"STATIC", L"设备 IP", label, 31, 56, 78, ROW, 0);
+    st->hEditIp = addField(115, 56, 358, IDC_EDIT_IP);
 
-    addCtrl(L"STATIC", L"Token", 0, 31, 86, 80, 28, 0);
-    st->hEditToken = addCtrl(L"EDIT", L"", edit, 115, 86, 350, 28, IDC_EDIT_TOKEN);
+    addCtrl(L"STATIC", L"Token", label, 31, 92, 78, ROW, 0);
+    st->hEditToken = addField(115, 92, 358, IDC_EDIT_TOKEN);
 
-    addCtrl(L"STATIC", L"名称", 0, 31, 124, 80, 28, 0);
-    st->hEditName = addCtrl(L"EDIT", L"", edit, 115, 124, 220, 28, IDC_EDIT_NAME);
-    st->hBtnTest  = addCtrl(L"BUTTON", L"测试连接", BS_OWNERDRAW, 345, 121, 120, 34, IDC_BTN_TEST);
+    addCtrl(L"STATIC", L"名称", label, 31, 128, 78, ROW, 0);
+    st->hEditName = addField(115, 128, 220, IDC_EDIT_NAME);
+    st->hBtnTest  = addCtrl(L"BUTTON", L"测试连接", BS_OWNERDRAW, 353, 125, 120, 36, IDC_BTN_TEST);
 
-    st->hStaticStatus = addCtrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 31, 158, 440, 22, IDC_STATIC_STATUS);
+    st->hStaticStatus = addCtrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 31, 168, 442, 20, IDC_STATIC_STATUS);
 
     // ─── 插件选项 ───
-    addCtrl(L"STATIC", L"插件选项", SS_LEFT | SS_NOPREFIX, 31, 204, 200, titleH, IDC_TITLE_PLUGIN, st->hFontTitle);
-    st->hCheckRecord = addCtrl(L"BUTTON", L"启用功率历史记录", check, 31, 230, 210, 26, IDC_CHECK_RECORD);
-    st->hCheckLabel  = addCtrl(L"BUTTON", L"显示“功率”标签", check, 271, 230, 200, 26, IDC_CHECK_LABEL);
-    st->hCheckUnit   = addCtrl(L"BUTTON", L"显示 W 单位",     check, 31, 265, 210, 26, IDC_CHECK_UNIT);
+    addCtrl(L"STATIC", L"插件选项", SS_LEFT | SS_NOPREFIX, 31, 228, 200, 20, IDC_TITLE_PLUGIN, st->hFontTitle);
+    st->hCheckRecord = addCtrl(L"BUTTON", L"启用功率历史记录", check, 31, 256, 210, 24, IDC_CHECK_RECORD);
+    st->hCheckLabel  = addCtrl(L"BUTTON", L"显示“功率”标签", check, 271, 256, 200, 24, IDC_CHECK_LABEL);
+    st->hCheckUnit   = addCtrl(L"BUTTON", L"显示 W 单位",     check, 31, 288, 210, 24, IDC_CHECK_UNIT);
 
-    addCtrl(L"STATIC", L"采集间隔（秒）", SS_RIGHT | SS_NOPREFIX, 31, 302, 120, 24, 0);
-    st->hEditInterval = addCtrl(L"EDIT", L"3", edit | ES_NUMBER, 160, 299, 70, 28, IDC_EDIT_INTERVAL);
+    addCtrl(L"STATIC", L"采集间隔（秒）", label | SS_RIGHT, 31, 320, 119, ROW, 0);
+    st->hEditInterval = addField(160, 320, 70, IDC_EDIT_INTERVAL, ES_NUMBER);
 
-    addCtrl(L"STATIC", L"小数位数", SS_RIGHT | SS_NOPREFIX, 301, 302, 66, 24, 0);
-    st->hComboDecimal = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL,
-                                375, 299, 110, 28, IDC_COMBO_DECIMAL);
+    addCtrl(L"STATIC", L"小数位数", label | SS_RIGHT, 291, 320, 76, ROW, 0);
+    st->hComboDecimal = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+                                375, 320, 98, ROW, IDC_COMBO_DECIMAL);
     SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"0 位");
     SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"1 位");
     SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"2 位");
-    SendMessageW(st->hComboDecimal, CB_SETITEMHEIGHT, (WPARAM)-1, S(22));
 
     // ─── 历史数据 ───
-    addCtrl(L"STATIC", L"历史数据", SS_LEFT | SS_NOPREFIX, 31, 364, 200, titleH, IDC_TITLE_HISTORY, st->hFontTitle);
+    addCtrl(L"STATIC", L"历史数据", SS_LEFT | SS_NOPREFIX, 31, 390, 200, 20, IDC_TITLE_HISTORY, st->hFontTitle);
     addCtrl(L"STATIC", L"保存在配置目录：MijiaPower_history.json",
-            SS_LEFT | SS_WORDELLIPSIS | SS_NOPREFIX, 31, 396, 310, 24, IDC_STATIC_HISTORY);
-    st->hBtnClearHistory = addCtrl(L"BUTTON", L"清除历史", BS_OWNERDRAW, 350, 393, 120, 34, IDC_BTN_CLEARHISTORY);
+            label | SS_LEFT | SS_WORDELLIPSIS, 31, 420, 310, 28, IDC_STATIC_HISTORY);
+    st->hBtnClearHistory = addCtrl(L"BUTTON", L"清除历史", BS_OWNERDRAW, 353, 406, 120, 36, IDC_BTN_CLEARHISTORY);
 
     // ─── 空调控制 ───
-    addCtrl(L"STATIC", L"空调控制", SS_LEFT | SS_NOPREFIX, 31, 458, 200, titleH, IDC_TITLE_AC, st->hFontTitle);
-    addCtrl(L"BUTTON", L"启用空调控制", check, 31, 486, 150, 26, IDC_CHECK_AC);
-    addCtrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 181, 487, 160, 24, IDC_STATIC_ACMODEL);
-    addCtrl(L"BUTTON", L"打开控制面板", BS_OWNERDRAW, 345, 483, 120, 34, IDC_BTN_DASHBOARD);
+    addCtrl(L"STATIC", L"空调控制", SS_LEFT | SS_NOPREFIX, 31, 482, 200, 20, IDC_TITLE_AC, st->hFontTitle);
+    addCtrl(L"BUTTON", L"启用空调控制", check, 31, 510, 150, 24, IDC_CHECK_AC);
+    addCtrl(L"STATIC", L"", label | SS_LEFT, 191, 508, 160, 28, IDC_STATIC_ACMODEL);
+    addCtrl(L"BUTTON", L"打开控制面板", BS_OWNERDRAW, 353, 504, 120, 36, IDC_BTN_DASHBOARD);
 
     // ─── 底部按钮 ───
-    addCtrl(L"BUTTON", L"保存", BS_DEFPUSHBUTTON | BS_OWNERDRAW, 269, 540, 100, 34, IDC_BTN_OK);
-    addCtrl(L"BUTTON", L"取消", BS_OWNERDRAW,                     379, 540, 100, 34, IDC_BTN_CANCEL);
+    addCtrl(L"BUTTON", L"保存", BS_DEFPUSHBUTTON | BS_OWNERDRAW, 279, 572, 100, 36, IDC_BTN_OK);
+    addCtrl(L"BUTTON", L"取消", BS_OWNERDRAW,                     389, 572, 100, 36, IDC_BTN_CANCEL);
 
     ThemeChildren(hWnd, g_pal.dark);
 
@@ -348,16 +356,14 @@ static void PaintDialog(HWND hWnd, DlgState* st) {
             g.FillPath(&card, &path);
             g.DrawPath(&border, &path);
         }
-        // 输入框边框画在控件外侧一圈（子窗口区域会被裁掉，不会盖住输入内容）
-        Pen field(C(g_pal.fieldBorder));
-        for (int id : { IDC_EDIT_IP, IDC_EDIT_TOKEN, IDC_EDIT_NAME, IDC_EDIT_INTERVAL }) {
-            RECT r;
-            GetWindowRect(GetDlgItem(hWnd, id), &r);
-            MapWindowPoints(nullptr, hWnd, (POINT*)&r, 2);
+        // 输入区域：圆角底色加一圈细边框；编辑控件本身没有边框
+        SolidBrush field(C(g_pal.field));
+        Pen fieldPen(C(g_pal.fieldBorder));
+        for (const auto& f : st->fields) {
             GraphicsPath path;
-            AddRound(path, (float)r.left - 1.5f, (float)r.top - 1.5f,
-                     (float)(r.right - r.left) + 3, (float)(r.bottom - r.top) + 3, (float)S(7));
-            g.DrawPath(&field, &path);
+            AddRound(path, (float)S(f.x), (float)S(f.y), (float)S(f.w), (float)S(f.h), (float)S(7));
+            g.FillPath(&field, &path);
+            g.DrawPath(&fieldPen, &path);
         }
     }
     POINT vp{};
@@ -369,31 +375,14 @@ static void PaintDialog(HWND hWnd, DlgState* st) {
     EndPaint(hWnd, &ps);
 }
 
-// 小数位数下拉框：自绘文字，使其与输入框同色
-static void DrawCombo(LPDRAWITEMSTRUCT dis, DlgState* st) {
-    HDC dc = dis->hDC;
-    RECT r = dis->rcItem;
-    bool list = (dis->itemState & ODS_COMBOBOXEDIT) == 0;   // 展开的下拉列表
-    HBRUSH back = list && (dis->itemState & ODS_SELECTED) ? GetSysColorBrush(COLOR_HIGHLIGHT) : st->hbrField;
-    FillRect(dc, &r, back);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, list && (dis->itemState & ODS_SELECTED) ? RGB(255,255,255) : g_pal.text);
-    auto old = SelectObject(dc, st->hFont);
-    r.left += MulDiv(10, st->dpi, 96);
-    if (dis->itemData) DrawTextW(dc, (const wchar_t*)dis->itemData, -1, &r,
-                                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-    SelectObject(dc, old);
-}
-
 static void DrawButton(LPDRAWITEMSTRUCT dis, DlgState* st) {
-    if (dis->CtlType == ODT_COMBOBOX) { DrawCombo(dis, st); return; }
     int id = dis->CtlID;
     bool primary = id == IDC_BTN_OK;
     bool disabled = (dis->itemState & ODS_DISABLED) != 0;
     bool pressed = (dis->itemState & ODS_SELECTED) != 0;
     bool onCard = id == IDC_BTN_TEST || id == IDC_BTN_CLEARHISTORY || id == IDC_BTN_DASHBOARD;
     RECT r = dis->rcItem;
-    float scale = r.bottom > 0 ? r.bottom / 34.f : 1.f;
+    float scale = r.bottom > 0 ? r.bottom / 36.f : 1.f;
     COLORREF back = onCard ? g_pal.card : g_pal.bg;
     COLORREF face = primary ? g_pal.accent : pressed ? g_pal.btnPressed : g_pal.card;
     COLORREF edge = pressed ? g_pal.accent : g_pal.border;
@@ -455,11 +444,6 @@ static LRESULT CALLBACK DlgWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
 
     case WM_DRAWITEM:
         if (st) DrawButton((LPDRAWITEMSTRUCT)lParam, st);
-        return TRUE;
-
-    case WM_MEASUREITEM:
-        if (((MEASUREITEMSTRUCT*)lParam)->CtlType == ODT_COMBOBOX)
-            ((MEASUREITEMSTRUCT*)lParam)->itemHeight = MulDiv(22, st ? st->dpi : 96, 96);
         return TRUE;
 
     case WM_SIZE:
@@ -615,7 +599,7 @@ bool COptionsDlg::Show(HWND hParent) {
     // 尺寸按 DPI 缩放，位置在父窗口所在显示器的工作区内居中
     UINT dpi = GetWindowDpi(hParent ? hParent : nullptr);
     int W = MulDiv(520, dpi, 96);
-    int H = MulDiv(628, dpi, 96);
+    int H = MulDiv(652, dpi, 96);
     int px = CW_USEDEFAULT, py = CW_USEDEFAULT;
     MONITORINFO mi{ sizeof(mi) };
     if (GetMonitorInfoW(MonitorFromWindow(hParent, MONITOR_DEFAULTTOPRIMARY), &mi)) {
