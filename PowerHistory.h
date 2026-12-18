@@ -18,7 +18,7 @@ struct PowerStats {
 
 class PowerHistory {
 public:
-    static const size_t MAX_REALTIME = 300;   // 最近5分钟（2秒一次=150，取300富裕）
+    static const size_t MAX_REALTIME = 601;   // 1 秒采样时也能覆盖 10 分钟
     static const size_t MAX_LONG     = 10080; // 7天（1分钟一次）
 
     PowerHistory();
@@ -42,7 +42,7 @@ public:
     PowerStats GetLongStats(int hours) const;     // 长期段
 
     // 持久化（保存/加载长期历史到JSON文件）
-    void SaveToFile(const std::wstring& filePath) const;
+    void SaveToFile(const std::wstring& filePath, bool force = true);
     void LoadFromFile(const std::wstring& filePath);
 
 private:
@@ -51,6 +51,8 @@ private:
     std::deque<PowerSample>  m_longterm;  // 长期（分钟级）
     double                   m_lastMinTs = 0.0; // 最后长期采样的分钟时间戳
 
+    double m_savedMinute = 0;
+    double m_savedRecent = 0;
     static double Now();
     PowerStats CalcStats(const std::vector<PowerSample>& pts) const;
 };

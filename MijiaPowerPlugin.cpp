@@ -197,7 +197,8 @@ void CMijiaPowerPlugin::SampleLoop() {
             elapsed = 0;
 
             // 尝试读取功率
-            std::lock_guard<std::mutex> lock(m_deviceMutex);
+            std::unique_lock<std::mutex> lock(m_deviceMutex);
+            bool sampled = false;
             if (!m_device) {
                 // 尝试重连
                 if (!cfg.deviceIp.empty() && !cfg.deviceToken.empty()) {
@@ -211,8 +212,7 @@ void CMijiaPowerPlugin::SampleLoop() {
                             m_device   = std::move(dev);
                             m_connected = true;
                             m_currentWatts = w;
-                            if (cfg.enableRecording)
-                                m_history.AddSample(w);
+                            sampled = true;
                         }
                     } catch (...) {}
                 }
@@ -222,14 +222,19 @@ void CMijiaPowerPlugin::SampleLoop() {
                 if (m_device->GetPower(w)) {
                     m_connected    = true;
                     m_currentWatts = w;
-                    if (cfg.enableRecording)
-                        m_history.AddSample(w);
+                    sampled = true;
                     UpdateEnergy(w, interval);   // 今日用电量按功率积分
                 } else {
                     // 连接失效，重置
                     m_device.reset();
                     m_connected = false;
                 }
+            }
+            lock.unlock();
+            if (sampled && cfg.enableRecording) {
+                m_history.AddSample(m_currentWatts.load());
+                // TrafficMonitor 退出时不会等待采样线程，运行中就要保存。
+                m_history.SaveToFile(ConfigManager::Instance().GetHistoryFilePath(), false);
             }
         }
     }
@@ -347,7 +352,7 @@ const wchar_t* CMijiaPowerPlugin::GetInfo(PluginInfoIndex index) {
     case TMI_AUTHOR:      return L"MijiaPlug";
     case TMI_COPYRIGHT:   return L"2024 MijiaPlug";
     case TMI_URL:         return L"";
-    case TMI_VERSION:     return L"1.3.0";
+    case TMI_VERSION:     return L"1.4.0";
     default:              return L"";
     }
 }
