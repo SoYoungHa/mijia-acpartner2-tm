@@ -10,6 +10,7 @@
 #include <gdiplus.h>
 #include <uxtheme.h>       // SetWindowTheme
 #include <string>
+#include <vector>
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "uxtheme.lib")
 using namespace Gdiplus;
@@ -102,8 +103,14 @@ struct DlgState {
     HWND hBtnTest = nullptr, hBtnClearHistory = nullptr;
     HFONT hFont = nullptr, hFontTitle = nullptr;
     HBRUSH hbrBg = nullptr, hbrCard = nullptr, hbrField = nullptr;
+    UINT dpi = 96;
     int statusTone = 0;   // 状态行：0 普通 / 1 成功 / 2 失败
+    // 控件的逻辑坐标，屏幕缩放比例变化时据此重新排布
+    struct Item { HWND h; int x, y, w, h; bool title; };
+    std::vector<Item> items;
 };
+
+static void ApplyLayout(HWND hWnd, DlgState* st, UINT dpi);
 
 static void DeleteGdi(DlgState* st) {
     if (st->hFont) DeleteObject(st->hFont);
@@ -129,6 +136,21 @@ static void CreateGdi(DlgState* st, UINT dpi) {
     st->hbrBg = CreateSolidBrush(g_pal.bg);
     st->hbrCard = CreateSolidBrush(g_pal.card);
     st->hbrField = CreateSolidBrush(g_pal.field);
+    st->dpi = dpi;
+}
+
+// 按当前 DPI 重新排布全部控件并更新字体
+static void ApplyLayout(HWND hWnd, DlgState* st, UINT dpi) {
+    CreateGdi(st, dpi);
+    auto S = [dpi](int v) { return MulDiv(v, dpi, 96); };
+    // 下拉框的行高只能在调整窗口尺寸之前设置
+    if (IsWindow(st->hComboDecimal)) SendMessageW(st->hComboDecimal, CB_SETITEMHEIGHT, (WPARAM)-1, S(22));
+    for (const auto& it : st->items) {
+        if (!IsWindow(it.h)) continue;
+        SendMessageW(it.h, WM_SETFONT, (WPARAM)(it.title ? st->hFontTitle : st->hFont), FALSE);
+        SetWindowPos(it.h, nullptr, S(it.x), S(it.y), S(it.w), S(it.h),
+                     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
+    }
 }
 
 // 深色模式下让标准控件（输入框、复选框、下拉框）使用系统自带的深色样式
@@ -183,14 +205,18 @@ static void CreateControls(HWND hWnd, DlgState* st) {
                        int x, int y, int w, int h, int id, HFONT font = nullptr) -> HWND {
         HWND hw = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
                                   S(x), S(y), S(w), S(h), hWnd, (HMENU)(intptr_t)id, hInst, nullptr);
-        if (hw) SendMessageW(hw, WM_SETFONT, (WPARAM)(font ? font : st->hFont), TRUE);
+        if (hw) {
+            SendMessageW(hw, WM_SETFONT, (WPARAM)(font ? font : st->hFont), TRUE);
+            st->items.push_back({ hw, x, y, w, h, font != nullptr });
+        }
         return hw;
     };
     const DWORD edit = ES_AUTOHSCROLL;   // 边框由窗口自绘，不用系统 WS_BORDER
     const DWORD check = BS_AUTOCHECKBOX;
+    const int titleH = 20;   // 标题框比下方输入框的上边框略高，避免遮住边框
 
     // ─── 设备设置 ───
-    addCtrl(L"STATIC", L"设备设置", SS_LEFT | SS_NOPREFIX, 31, 26, 200, 24, IDC_TITLE_DEVICE, st->hFontTitle);
+    addCtrl(L"STATIC", L"设备设置", SS_LEFT | SS_NOPREFIX, 31, 26, 200, titleH, IDC_TITLE_DEVICE, st->hFontTitle);
     addCtrl(L"STATIC", L"设备 IP", 0, 31, 50, 80, 28, 0);
     st->hEditIp = addCtrl(L"EDIT", L"", edit, 115, 50, 350, 28, IDC_EDIT_IP);
 
@@ -204,7 +230,7 @@ static void CreateControls(HWND hWnd, DlgState* st) {
     st->hStaticStatus = addCtrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 31, 158, 440, 22, IDC_STATIC_STATUS);
 
     // ─── 插件选项 ───
-    addCtrl(L"STATIC", L"插件选项", SS_LEFT | SS_NOPREFIX, 31, 204, 200, 24, IDC_TITLE_PLUGIN, st->hFontTitle);
+    addCtrl(L"STATIC", L"插件选项", SS_LEFT | SS_NOPREFIX, 31, 204, 200, titleH, IDC_TITLE_PLUGIN, st->hFontTitle);
     st->hCheckRecord = addCtrl(L"BUTTON", L"启用功率历史记录", check, 31, 230, 210, 26, IDC_CHECK_RECORD);
     st->hCheckLabel  = addCtrl(L"BUTTON", L"显示“功率”标签", check, 271, 230, 200, 26, IDC_CHECK_LABEL);
     st->hCheckUnit   = addCtrl(L"BUTTON", L"显示 W 单位",     check, 31, 265, 210, 26, IDC_CHECK_UNIT);
@@ -213,20 +239,21 @@ static void CreateControls(HWND hWnd, DlgState* st) {
     st->hEditInterval = addCtrl(L"EDIT", L"3", edit | ES_NUMBER, 160, 299, 70, 28, IDC_EDIT_INTERVAL);
 
     addCtrl(L"STATIC", L"小数位数", SS_RIGHT | SS_NOPREFIX, 301, 302, 66, 24, 0);
-    st->hComboDecimal = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
+    st->hComboDecimal = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS | WS_VSCROLL,
                                 375, 299, 110, 28, IDC_COMBO_DECIMAL);
     SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"0 位");
     SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"1 位");
     SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"2 位");
+    SendMessageW(st->hComboDecimal, CB_SETITEMHEIGHT, (WPARAM)-1, S(22));
 
     // ─── 历史数据 ───
-    addCtrl(L"STATIC", L"历史数据", SS_LEFT | SS_NOPREFIX, 31, 364, 200, 24, IDC_TITLE_HISTORY, st->hFontTitle);
-    addCtrl(L"STATIC", L"功率历史保存在配置目录的 MijiaPower_history.json 中",
+    addCtrl(L"STATIC", L"历史数据", SS_LEFT | SS_NOPREFIX, 31, 364, 200, titleH, IDC_TITLE_HISTORY, st->hFontTitle);
+    addCtrl(L"STATIC", L"保存在配置目录：MijiaPower_history.json",
             SS_LEFT | SS_WORDELLIPSIS | SS_NOPREFIX, 31, 396, 310, 24, IDC_STATIC_HISTORY);
     st->hBtnClearHistory = addCtrl(L"BUTTON", L"清除历史", BS_OWNERDRAW, 350, 393, 120, 34, IDC_BTN_CLEARHISTORY);
 
     // ─── 空调控制 ───
-    addCtrl(L"STATIC", L"空调控制", SS_LEFT | SS_NOPREFIX, 31, 458, 200, 24, IDC_TITLE_AC, st->hFontTitle);
+    addCtrl(L"STATIC", L"空调控制", SS_LEFT | SS_NOPREFIX, 31, 458, 200, titleH, IDC_TITLE_AC, st->hFontTitle);
     addCtrl(L"BUTTON", L"启用空调控制", check, 31, 486, 150, 26, IDC_CHECK_AC);
     addCtrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 181, 487, 160, 24, IDC_STATIC_ACMODEL);
     addCtrl(L"BUTTON", L"打开控制面板", BS_OWNERDRAW, 345, 483, 120, 34, IDC_BTN_DASHBOARD);
@@ -258,8 +285,9 @@ static void CreateControls(HWND hWnd, DlgState* st) {
     if (dec > 2) dec = 2;
     SendMessageW(st->hComboDecimal, CB_SETCURSEL, dec, 0);
 
-    std::wstring model = cfg.acModel.empty() ? L"设备：米家空调伴侣" : L"设备：" + cfg.acModel;
-    SetWindowTextW(GetDlgItem(hWnd, IDC_STATIC_ACMODEL), model.c_str());
+    // INI 里可能留有早期探测写入的无效值，只认形如 lumi.xxx 的型号
+    std::wstring model = cfg.acModel.rfind(L"lumi.", 0) == 0 ? cfg.acModel : L"米家空调伴侣";
+    SetWindowTextW(GetDlgItem(hWnd, IDC_STATIC_ACMODEL), (L"设备：" + model).c_str());
 }
 
 static bool SaveFromDialog(DlgState* st) {
@@ -341,7 +369,24 @@ static void PaintDialog(HWND hWnd, DlgState* st) {
     EndPaint(hWnd, &ps);
 }
 
+// 小数位数下拉框：自绘文字，使其与输入框同色
+static void DrawCombo(LPDRAWITEMSTRUCT dis, DlgState* st) {
+    HDC dc = dis->hDC;
+    RECT r = dis->rcItem;
+    bool list = (dis->itemState & ODS_COMBOBOXEDIT) == 0;   // 展开的下拉列表
+    HBRUSH back = list && (dis->itemState & ODS_SELECTED) ? GetSysColorBrush(COLOR_HIGHLIGHT) : st->hbrField;
+    FillRect(dc, &r, back);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, list && (dis->itemState & ODS_SELECTED) ? RGB(255,255,255) : g_pal.text);
+    auto old = SelectObject(dc, st->hFont);
+    r.left += MulDiv(10, st->dpi, 96);
+    if (dis->itemData) DrawTextW(dc, (const wchar_t*)dis->itemData, -1, &r,
+                                 DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dc, old);
+}
+
 static void DrawButton(LPDRAWITEMSTRUCT dis, DlgState* st) {
+    if (dis->CtlType == ODT_COMBOBOX) { DrawCombo(dis, st); return; }
     int id = dis->CtlID;
     bool primary = id == IDC_BTN_OK;
     bool disabled = (dis->itemState & ODS_DISABLED) != 0;
@@ -411,6 +456,29 @@ static LRESULT CALLBACK DlgWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
     case WM_DRAWITEM:
         if (st) DrawButton((LPDRAWITEMSTRUCT)lParam, st);
         return TRUE;
+
+    case WM_MEASUREITEM:
+        if (((MEASUREITEMSTRUCT*)lParam)->CtlType == ODT_COMBOBOX)
+            ((MEASUREITEMSTRUCT*)lParam)->itemHeight = MulDiv(22, st ? st->dpi : 96, 96);
+        return TRUE;
+
+    case WM_SIZE:
+        // 窗口尺寸变化后整页重绘，避免残留旧画面
+        if (st) RedrawWindow(hWnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+        break;
+
+    case WM_DPICHANGED:
+        // 跨到缩放比例不同的屏幕：按建议尺寸调整窗口，并按新的 DPI 重新排布控件
+        if (st) {
+            auto* r = (RECT*)lParam;
+            SetWindowPos(hWnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+            ApplyLayout(hWnd, st, LOWORD(wParam));
+            RedrawWindow(hWnd, nullptr, nullptr,
+                         RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            return 0;
+        }
+        break;
 
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORLISTBOX:
