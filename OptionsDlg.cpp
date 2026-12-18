@@ -1,13 +1,16 @@
-// OptionsDlg.cpp - 设置对话框实现（纯Win32，无RC文件）
+// OptionsDlg.cpp - 设置对话框实现（纯Win32 + GDI+，无RC文件）
+// 布局沿用标准控件；窗口背景自绘圆角卡片，控件通过 WM_CTLCOLOR 统一配色。
 #include "pch.h"
 #include "OptionsDlg.h"
 #include "PluginConfig.h"
 #include "MiioDevice.h"
 #include "MijiaPowerPlugin.h"
-#include "DashboardDlg.h"
 #include <commctrl.h>
+#include <ole2.h>          // GDI+ 依赖 COM 类型，WIN32_LEAN_AND_MEAN 会排除，需显式引入
+#include <gdiplus.h>
 #include <string>
-#include <sstream>
+#pragma comment(lib, "gdiplus.lib")
+using namespace Gdiplus;
 
 // 控件 ID（不与 Windows SDK 宏冲突）
 #define IDC_EDIT_IP           1001
@@ -24,27 +27,66 @@
 #define IDC_BTN_CLEARHISTORY  1012
 #define IDC_BTN_OK            1013
 #define IDC_BTN_CANCEL        1014
-#define IDC_SCROLL_CONTAINER  1015
 
 // 空调控制相关
 #define IDC_CHECK_AC          1020
 #define IDC_STATIC_ACMODEL    1021
 #define IDC_BTN_DASHBOARD     1022
-#define IDC_EDIT_MODE_S       1023
-#define IDC_EDIT_MODE_P       1024
-#define IDC_EDIT_TEMP_S       1025
-#define IDC_EDIT_TEMP_P       1026
-#define IDC_EDIT_FAN_S        1027
-#define IDC_EDIT_FAN_P        1028
-#define IDC_EDIT_SWING_S      1029
-#define IDC_EDIT_SWING_P      1030
 
-// ─── 辅助：添加控件 ───
-static HWND AddCtrl(HWND parent, LPCWSTR cls, LPCWSTR text, DWORD style,
-                    int x, int y, int w, int h, int id) {
-    return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
-                           x, y, w, h, parent, (HMENU)(intptr_t)id,
-                           (HINSTANCE)GetWindowLongPtrW(parent, GWLP_HINSTANCE), NULL);
+// 四张卡片的标题（无 ID 的静态文本无法区分颜色，故单独编号）
+#define IDC_TITLE_DEVICE      1030
+#define IDC_TITLE_PLUGIN      1031
+#define IDC_TITLE_HISTORY     1032
+#define IDC_TITLE_AC          1033
+
+// 卡片位置（逻辑坐标，96 DPI 基准）
+struct Card { int x, y, w, h; };
+static const Card CARDS[4] = {
+    { 15,  16, 474, 168 },
+    { 15, 194, 474, 150 },
+    { 15, 354, 474,  84 },
+    { 15, 448, 474,  76 },
+};
+
+struct Palette {
+    bool dark;
+    COLORREF bg, card, border, field, fieldBorder;
+    COLORREF text, sub, accent, danger, btnPressed;
+};
+static Palette g_pal;
+
+static bool IsSystemDark() {
+    HKEY k; DWORD val = 1, sz = sizeof(val);
+    if (RegOpenKeyExW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        0, KEY_READ, &k) == ERROR_SUCCESS) {
+        RegQueryValueExW(k, L"AppsUseLightTheme", NULL, NULL, (LPBYTE)&val, &sz);
+        RegCloseKey(k);
+    }
+    return val == 0;   // 0 = 深色
+}
+
+static void InitPalette() {
+    g_pal.dark = IsSystemDark();
+    if (g_pal.dark) {
+        g_pal.bg = RGB(30,30,36);      g_pal.card = RGB(46,46,54);
+        g_pal.border = RGB(60,60,70);  g_pal.field = RGB(40,40,47);
+        g_pal.fieldBorder = RGB(84,84,98);
+        g_pal.text = RGB(232,234,240); g_pal.sub = RGB(150,154,166);
+        g_pal.accent = RGB(38,194,188); g_pal.danger = RGB(240,110,100);
+        g_pal.btnPressed = RGB(72,72,84);
+    } else {
+        g_pal.bg = RGB(244,245,247);   g_pal.card = RGB(255,255,255);
+        g_pal.border = RGB(216,222,230); g_pal.field = RGB(249,250,251);
+        g_pal.fieldBorder = RGB(196,203,214);
+        g_pal.text = RGB(28,30,36);    g_pal.sub = RGB(108,114,128);
+        g_pal.accent = RGB(0,121,117); g_pal.danger = RGB(196,60,50);
+        g_pal.btnPressed = RGB(232,236,242);
+    }
+}
+
+static Color C(COLORREF c) {
+    return Color(255, GetRValue(c), GetGValue(c), GetBValue(c));
 }
 
 // ─── 对话框状态（每次 Show 调用使用局部结构体传递） ───
@@ -56,7 +98,54 @@ struct DlgState {
     HWND hCheckRecord = nullptr, hCheckLabel = nullptr, hCheckUnit = nullptr;
     HWND hComboDecimal = nullptr, hStaticStatus = nullptr;
     HWND hBtnTest = nullptr, hBtnClearHistory = nullptr;
+    HFONT hFont = nullptr, hFontTitle = nullptr;
+    HBRUSH hbrBg = nullptr, hbrCard = nullptr, hbrField = nullptr;
+    int statusTone = 0;   // 状态行：0 普通 / 1 成功 / 2 失败
 };
+
+static void DeleteGdi(DlgState* st) {
+    if (st->hFont) DeleteObject(st->hFont);
+    if (st->hFontTitle) DeleteObject(st->hFontTitle);
+    if (st->hbrBg) DeleteObject(st->hbrBg);
+    if (st->hbrCard) DeleteObject(st->hbrCard);
+    if (st->hbrField) DeleteObject(st->hbrField);
+    st->hFont = st->hFontTitle = nullptr;
+    st->hbrBg = st->hbrCard = st->hbrField = nullptr;
+}
+
+static void CreateGdi(DlgState* st, UINT dpi) {
+    DeleteGdi(st);
+    LOGFONTW lf = {};
+    lf.lfHeight = -MulDiv(14, dpi, 96);
+    lf.lfWeight = FW_NORMAL;
+    wcscpy_s(lf.lfFaceName, L"Microsoft YaHei UI");
+    st->hFont = CreateFontIndirectW(&lf);
+    lf.lfHeight = -MulDiv(15, dpi, 96);
+    lf.lfWeight = FW_SEMIBOLD;
+    st->hFontTitle = CreateFontIndirectW(&lf);
+    if (!st->hFont) st->hFont = st->hFontTitle = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    st->hbrBg = CreateSolidBrush(g_pal.bg);
+    st->hbrCard = CreateSolidBrush(g_pal.card);
+    st->hbrField = CreateSolidBrush(g_pal.field);
+}
+
+// 深色模式下让标准控件（输入框、复选框、下拉框）使用系统自带的深色样式
+static void ThemeChildren(HWND hWnd, bool dark) {
+    EnumChildWindows(hWnd, [](HWND h, LPARAM p) -> BOOL {
+        if (!p) { SetWindowTheme(h, nullptr, nullptr); return TRUE; }
+        wchar_t cls[16] = {};
+        GetClassNameW(h, cls, 16);
+        if (wcscmp(cls, L"Button") == 0) {
+            // 自绘按钮与分组标题不走系统外观
+            LONGLONG type = GetWindowLongPtrW(h, GWL_STYLE) & BS_TYPEMASK;
+            if (type == BS_OWNERDRAW || type == BS_GROUPBOX) return TRUE;
+        } else if (wcscmp(cls, L"Edit") != 0 && wcscmp(cls, L"ComboBox") != 0) {
+            return TRUE;
+        }
+        SetWindowTheme(h, L"DarkMode_Explorer", nullptr);
+        return TRUE;
+    }, (LPARAM)dark);
+}
 
 // 取窗口 DPI（动态加载 GetDpiForWindow，老系统回退到 GetDeviceCaps）
 static UINT GetWindowDpi(HWND hWnd) {
@@ -69,113 +158,82 @@ static UINT GetWindowDpi(HWND hWnd) {
             if (d) return d;
         }
     }
-    HDC dc = GetDC(hWnd);   // hWnd 为 NULL 时返回屏幕 DC
+    HDC dc = GetDC(hWnd);
     UINT d = dc ? (UINT)GetDeviceCaps(dc, LOGPIXELSX) : 96;
     if (dc) ReleaseDC(hWnd, dc);
     return d ? d : 96;
 }
 
+static void SetStatus(DlgState* st, const wchar_t* text, int tone) {
+    st->statusTone = tone;
+    SetWindowTextW(st->hStaticStatus, text);
+    InvalidateRect(st->hStaticStatus, nullptr, TRUE);
+}
+
 static void CreateControls(HWND hWnd, DlgState* st) {
     HINSTANCE hInst = (HINSTANCE)GetWindowLongPtrW(hWnd, GWLP_HINSTANCE);
-    
-    // DPI 自适应：按窗口 DPI 缩放坐标与字体，4K/高分屏下不再偏小
+
     UINT dpi = GetWindowDpi(hWnd);
     auto S = [dpi](int v) { return MulDiv(v, dpi, 96); };
-
-    // 字体（基础 15px，随 DPI 缩放）
-    LOGFONTW lf = {};
-    lf.lfHeight = -MulDiv(15, dpi, 96);
-    lf.lfWeight = FW_NORMAL;
-    wcscpy_s(lf.lfFaceName, L"微软雅黑");
-    HFONT hFont = CreateFontIndirectW(&lf);
-    if (!hFont) hFont = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    CreateGdi(st, dpi);
 
     auto addCtrl = [&](LPCWSTR cls, LPCWSTR text, DWORD style,
-                       int x, int y, int w, int h, int id) -> HWND {
+                       int x, int y, int w, int h, int id, HFONT font = nullptr) -> HWND {
         HWND hw = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
-                                  S(x), S(y), S(w), S(h), hWnd, (HMENU)(intptr_t)id, hInst, NULL);
-        if (hw && hFont) SendMessageW(hw, WM_SETFONT, (WPARAM)hFont, TRUE);
+                                  S(x), S(y), S(w), S(h), hWnd, (HMENU)(intptr_t)id, hInst, nullptr);
+        if (hw) SendMessageW(hw, WM_SETFONT, (WPARAM)(font ? font : st->hFont), TRUE);
         return hw;
     };
+    const DWORD edit = ES_AUTOHSCROLL;   // 边框由窗口自绘，不用系统 WS_BORDER
+    const DWORD check = BS_AUTOCHECKBOX;
 
-    // ─── 设备设置分组 ───
-    addCtrl(L"BUTTON", L"设备设置", BS_GROUPBOX, 15, 15, 470, 160, 0);
-    addCtrl(L"STATIC", L"设备 IP:", 0, 30, 42, 80, 24, 0);
-    st->hEditIp = addCtrl(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 115, 38, 350, 28, IDC_EDIT_IP);
+    // ─── 设备设置 ───
+    addCtrl(L"STATIC", L"设备设置", SS_LEFT | SS_NOPREFIX, 31, 26, 200, 24, IDC_TITLE_DEVICE, st->hFontTitle);
+    addCtrl(L"STATIC", L"设备 IP", 0, 31, 50, 80, 28, 0);
+    st->hEditIp = addCtrl(L"EDIT", L"", edit, 115, 50, 350, 28, IDC_EDIT_IP);
 
-    addCtrl(L"STATIC", L"Token:", 0, 30, 80, 80, 24, 0);
-    st->hEditToken = addCtrl(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 115, 76, 350, 28, IDC_EDIT_TOKEN);
+    addCtrl(L"STATIC", L"Token", 0, 31, 86, 80, 28, 0);
+    st->hEditToken = addCtrl(L"EDIT", L"", edit, 115, 86, 350, 28, IDC_EDIT_TOKEN);
 
-    addCtrl(L"STATIC", L"名称:", 0, 30, 118, 80, 24, 0);
-    st->hEditName = addCtrl(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 115, 114, 220, 28, IDC_EDIT_NAME);
-    st->hBtnTest  = addCtrl(L"BUTTON", L"测试连接", BS_PUSHBUTTON, 345, 114, 120, 28, IDC_BTN_TEST);
+    addCtrl(L"STATIC", L"名称", 0, 31, 124, 80, 28, 0);
+    st->hEditName = addCtrl(L"EDIT", L"", edit, 115, 124, 220, 28, IDC_EDIT_NAME);
+    st->hBtnTest  = addCtrl(L"BUTTON", L"测试连接", BS_OWNERDRAW, 345, 121, 120, 34, IDC_BTN_TEST);
 
-    st->hStaticStatus = addCtrl(L"STATIC", L"", SS_LEFT, 30, 148, 420, 22, IDC_STATIC_STATUS);
+    st->hStaticStatus = addCtrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 31, 158, 440, 22, IDC_STATIC_STATUS);
 
-    // ─── 插件选项分组 ───
-    addCtrl(L"BUTTON", L"插件选项", BS_GROUPBOX, 15, 185, 470, 150, 0);
-    st->hCheckRecord = addCtrl(L"BUTTON", L"启用功率历史记录", BS_AUTOCHECKBOX, 30, 210, 210, 26, IDC_CHECK_RECORD);
-    st->hCheckLabel  = addCtrl(L"BUTTON", L"显示\"功率\"标签", BS_AUTOCHECKBOX, 270, 210, 200, 26, IDC_CHECK_LABEL);
-    st->hCheckUnit   = addCtrl(L"BUTTON", L"显示 W 单位",   BS_AUTOCHECKBOX, 30, 245, 210, 26, IDC_CHECK_UNIT);
+    // ─── 插件选项 ───
+    addCtrl(L"STATIC", L"插件选项", SS_LEFT | SS_NOPREFIX, 31, 204, 200, 24, IDC_TITLE_PLUGIN, st->hFontTitle);
+    st->hCheckRecord = addCtrl(L"BUTTON", L"启用功率历史记录", check, 31, 230, 210, 26, IDC_CHECK_RECORD);
+    st->hCheckLabel  = addCtrl(L"BUTTON", L"显示“功率”标签", check, 271, 230, 200, 26, IDC_CHECK_LABEL);
+    st->hCheckUnit   = addCtrl(L"BUTTON", L"显示 W 单位",     check, 31, 265, 210, 26, IDC_CHECK_UNIT);
 
-    addCtrl(L"STATIC", L"采集间隔（秒）:", 0, 30, 285, 130, 24, 0);
-    st->hEditInterval = addCtrl(L"EDIT", L"3", WS_BORDER | ES_NUMBER | ES_AUTOHSCROLL,
-                                160, 282, 70, 28, IDC_EDIT_INTERVAL);
+    addCtrl(L"STATIC", L"采集间隔（秒）", SS_RIGHT | SS_NOPREFIX, 31, 302, 120, 24, 0);
+    st->hEditInterval = addCtrl(L"EDIT", L"3", edit | ES_NUMBER, 160, 299, 70, 28, IDC_EDIT_INTERVAL);
 
-    addCtrl(L"STATIC", L"小数位数:", 0, 270, 285, 100, 24, 0);
+    addCtrl(L"STATIC", L"小数位数", SS_RIGHT | SS_NOPREFIX, 301, 302, 66, 24, 0);
     st->hComboDecimal = addCtrl(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL,
-                                375, 282, 110, 100, IDC_COMBO_DECIMAL);
-    SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"0位");
-    SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"1位");
-    SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"2位");
+                                375, 299, 110, 28, IDC_COMBO_DECIMAL);
+    SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"0 位");
+    SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"1 位");
+    SendMessageW(st->hComboDecimal, CB_ADDSTRING, 0, (LPARAM)L"2 位");
 
-    // ─── 历史数据分组 ───
-    addCtrl(L"BUTTON", L"历史数据", BS_GROUPBOX, 15, 345, 470, 80, 0);
-    addCtrl(L"STATIC", L"功率历史保存在配置目录 MijiaPower_history.json 中",
-            SS_LEFT | SS_WORDELLIPSIS, 30, 366, 310, 40, IDC_STATIC_HISTORY);
-    st->hBtnClearHistory = addCtrl(L"BUTTON", L"清除历史", BS_PUSHBUTTON, 350, 369, 120, 32, IDC_BTN_CLEARHISTORY);
+    // ─── 历史数据 ───
+    addCtrl(L"STATIC", L"历史数据", SS_LEFT | SS_NOPREFIX, 31, 364, 200, 24, IDC_TITLE_HISTORY, st->hFontTitle);
+    addCtrl(L"STATIC", L"功率历史保存在配置目录的 MijiaPower_history.json 中",
+            SS_LEFT | SS_WORDELLIPSIS | SS_NOPREFIX, 31, 396, 310, 24, IDC_STATIC_HISTORY);
+    st->hBtnClearHistory = addCtrl(L"BUTTON", L"清除历史", BS_OWNERDRAW, 350, 393, 120, 34, IDC_BTN_CLEARHISTORY);
 
-    // ─── 空调控制分组 ───
-    addCtrl(L"BUTTON", L"空调控制（米家空调伴侣）", BS_GROUPBOX, 15, 433, 470, 158, 0);
-    addCtrl(L"BUTTON", L"启用空调控制", BS_AUTOCHECKBOX, 30, 452, 160, 26, IDC_CHECK_AC);
-    addCtrl(L"STATIC", L"型号：未知", SS_LEFT, 200, 456, 250, 22, IDC_STATIC_ACMODEL);
-    addCtrl(L"BUTTON", L"打开控制面板", BS_PUSHBUTTON, 360, 452, 120, 28, IDC_BTN_DASHBOARD);
-
-    // 模式 / 风速 行
-    addCtrl(L"STATIC", L"模式", 0, 30,  492, 40, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 74,  490, 42, 24, IDC_EDIT_MODE_S);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 120, 490, 42, 24, IDC_EDIT_MODE_P);
-    addCtrl(L"STATIC", L"风速", 0, 180, 492, 40, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 224, 490, 42, 24, IDC_EDIT_FAN_S);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 270, 490, 42, 24, IDC_EDIT_FAN_P);
-
-    // 温度 / 摆风 行
-    addCtrl(L"STATIC", L"温度", 0, 30,  522, 40, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 74,  520, 42, 24, IDC_EDIT_TEMP_S);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 120, 520, 42, 24, IDC_EDIT_TEMP_P);
-    addCtrl(L"STATIC", L"摆风", 0, 180, 522, 40, 20, 0);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 224, 520, 42, 24, IDC_EDIT_SWING_S);
-    addCtrl(L"EDIT", L"", WS_BORDER | ES_NUMBER, 270, 520, 42, 24, IDC_EDIT_SWING_P);
-    addCtrl(L"STATIC", L"（siid / piid 按设备型号调整；不确定可留默认并用面板“测试指令”验证）",
-            SS_LEFT, 318, 500, 160, 40, 0);
+    // ─── 空调控制 ───
+    addCtrl(L"STATIC", L"空调控制", SS_LEFT | SS_NOPREFIX, 31, 458, 200, 24, IDC_TITLE_AC, st->hFontTitle);
+    addCtrl(L"BUTTON", L"启用空调控制", check, 31, 486, 150, 26, IDC_CHECK_AC);
+    addCtrl(L"STATIC", L"", SS_LEFT | SS_NOPREFIX, 181, 487, 160, 24, IDC_STATIC_ACMODEL);
+    addCtrl(L"BUTTON", L"打开控制面板", BS_OWNERDRAW, 345, 483, 120, 34, IDC_BTN_DASHBOARD);
 
     // ─── 底部按钮 ───
-    addCtrl(L"BUTTON", L"确定", BS_DEFPUSHBUTTON, 270, 600, 100, 32, IDC_BTN_OK);
-    addCtrl(L"BUTTON", L"取消", BS_PUSHBUTTON,    380, 600, 100, 32, IDC_BTN_CANCEL);
+    addCtrl(L"BUTTON", L"保存", BS_DEFPUSHBUTTON | BS_OWNERDRAW, 269, 540, 100, 34, IDC_BTN_OK);
+    addCtrl(L"BUTTON", L"取消", BS_OWNERDRAW,                     379, 540, 100, 34, IDC_BTN_CANCEL);
 
-    // ─── 填充空调控制配置 ───
-    auto& acfg = ConfigManager::Instance().Get();
-    SendMessageW(GetDlgItem(hWnd, IDC_CHECK_AC), BM_SETCHECK,
-                 acfg.enableAcControl ? BST_CHECKED : BST_UNCHECKED, 0);
-    std::wstring mdl = acfg.acModel.empty() ? L"未知（可用面板“探测型号”）" : acfg.acModel;
-    SetWindowTextW(GetDlgItem(hWnd, IDC_STATIC_ACMODEL), (L"型号：" + mdl).c_str());
-    auto setInt = [&](int id, int v) {
-        wchar_t b[16]; _itow_s(v, b, 16); SetWindowTextW(GetDlgItem(hWnd, id), b);
-    };
-    setInt(IDC_EDIT_MODE_S,  acfg.acModeSiid);  setInt(IDC_EDIT_MODE_P,  acfg.acModePiid);
-    setInt(IDC_EDIT_TEMP_S,  acfg.acTempSiid);  setInt(IDC_EDIT_TEMP_P,  acfg.acTempPiid);
-    setInt(IDC_EDIT_FAN_S,   acfg.acFanSiid);   setInt(IDC_EDIT_FAN_P,   acfg.acFanPiid);
-    setInt(IDC_EDIT_SWING_S, acfg.acSwingSiid); setInt(IDC_EDIT_SWING_P, acfg.acSwingPiid);
+    ThemeChildren(hWnd, g_pal.dark);
 
     // ─── 填充现有配置 ───
     auto& cfg = ConfigManager::Instance().Get();
@@ -190,11 +248,16 @@ static void CreateControls(HWND hWnd, DlgState* st) {
     SendMessageW(st->hCheckRecord, BM_SETCHECK, cfg.enableRecording ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(st->hCheckLabel,  BM_SETCHECK, cfg.showLabel       ? BST_CHECKED : BST_UNCHECKED, 0);
     SendMessageW(st->hCheckUnit,   BM_SETCHECK, cfg.showUnit        ? BST_CHECKED : BST_UNCHECKED, 0);
+    SendMessageW(GetDlgItem(hWnd, IDC_CHECK_AC), BM_SETCHECK,
+                 cfg.enableAcControl ? BST_CHECKED : BST_UNCHECKED, 0);
 
     int dec = cfg.decimalPlaces;
     if (dec < 0) dec = 0;
     if (dec > 2) dec = 2;
     SendMessageW(st->hComboDecimal, CB_SETCURSEL, dec, 0);
+
+    std::wstring model = cfg.acModel.empty() ? L"设备：米家空调伴侣" : L"设备：" + cfg.acModel;
+    SetWindowTextW(GetDlgItem(hWnd, IDC_STATIC_ACMODEL), model.c_str());
 }
 
 static bool SaveFromDialog(DlgState* st) {
@@ -215,19 +278,109 @@ static bool SaveFromDialog(DlgState* st) {
     cfg.decimalPlaces   = (int)SendMessageW(st->hComboDecimal, CB_GETCURSEL, 0, 0);
     if (cfg.decimalPlaces < 0) cfg.decimalPlaces = 1;
 
-    // 空调控制配置
     cfg.enableAcControl = (SendMessageW(GetDlgItem(st->hDlg, IDC_CHECK_AC), BM_GETCHECK, 0, 0) == BST_CHECKED);
-    auto getInt = [&](int id, int def) {
-        wchar_t b[32]; GetWindowTextW(GetDlgItem(st->hDlg, id), b, 32);
-        try { return std::stoi(b); } catch (...) { return def; }
-    };
-    cfg.acModeSiid  = getInt(IDC_EDIT_MODE_S,  2); cfg.acModePiid  = getInt(IDC_EDIT_MODE_P,  2);
-    cfg.acTempSiid  = getInt(IDC_EDIT_TEMP_S,  2); cfg.acTempPiid  = getInt(IDC_EDIT_TEMP_P,  3);
-    cfg.acFanSiid   = getInt(IDC_EDIT_FAN_S,   2); cfg.acFanPiid   = getInt(IDC_EDIT_FAN_P,   4);
-    cfg.acSwingSiid = getInt(IDC_EDIT_SWING_S, 2); cfg.acSwingPiid = getInt(IDC_EDIT_SWING_P, 5);
+    // siid / piid 配置项保持 INI 中的原值：本设备走旧协议，控制指令不使用它们
 
     ConfigManager::Instance().Save();
     return true;
+}
+
+// ─── 自绘 ───
+static void AddRound(GraphicsPath& path, float x, float y, float w, float h, float radius) {
+    float d = radius * 2;
+    path.AddArc(x, y, d, d, 180, 90);
+    path.AddArc(x + w - d, y, d, d, 270, 90);
+    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+    path.AddArc(x, y + h - d, d, d, 90, 90);
+    path.CloseFigure();
+}
+
+static void PaintDialog(HWND hWnd, DlgState* st) {
+    PAINTSTRUCT ps;
+    HDC dest = BeginPaint(hWnd, &ps);
+    RECT rc;
+    GetClientRect(hWnd, &rc);
+    HDC dc = CreateCompatibleDC(dest);
+    HBITMAP bitmap = CreateCompatibleBitmap(dest, rc.right, rc.bottom);
+    auto old = SelectObject(dc, bitmap);
+    UINT dpi = GetWindowDpi(hWnd);
+    auto S = [dpi](int v) { return MulDiv(v, dpi, 96); };
+
+    FillRect(dc, &rc, st->hbrBg);
+    {
+        Graphics g(dc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        SolidBrush card(C(g_pal.card));
+        Pen border(C(g_pal.border));
+        for (const auto& c : CARDS) {
+            GraphicsPath path;
+            AddRound(path, (float)S(c.x), (float)S(c.y), (float)S(c.w), (float)S(c.h), (float)S(12));
+            g.FillPath(&card, &path);
+            g.DrawPath(&border, &path);
+        }
+        // 输入框边框画在控件外侧一圈（子窗口区域会被裁掉，不会盖住输入内容）
+        Pen field(C(g_pal.fieldBorder));
+        for (int id : { IDC_EDIT_IP, IDC_EDIT_TOKEN, IDC_EDIT_NAME, IDC_EDIT_INTERVAL }) {
+            RECT r;
+            GetWindowRect(GetDlgItem(hWnd, id), &r);
+            MapWindowPoints(nullptr, hWnd, (POINT*)&r, 2);
+            GraphicsPath path;
+            AddRound(path, (float)r.left - 1.5f, (float)r.top - 1.5f,
+                     (float)(r.right - r.left) + 3, (float)(r.bottom - r.top) + 3, (float)S(7));
+            g.DrawPath(&field, &path);
+        }
+    }
+    POINT vp{};
+    GetViewportOrgEx(dest, &vp);
+    BitBlt(dest, vp.x, vp.y, rc.right, rc.bottom, dc, 0, 0, SRCCOPY);
+    SelectObject(dc, old);
+    DeleteObject(bitmap);
+    DeleteDC(dc);
+    EndPaint(hWnd, &ps);
+}
+
+static void DrawButton(LPDRAWITEMSTRUCT dis, DlgState* st) {
+    int id = dis->CtlID;
+    bool primary = id == IDC_BTN_OK;
+    bool disabled = (dis->itemState & ODS_DISABLED) != 0;
+    bool pressed = (dis->itemState & ODS_SELECTED) != 0;
+    bool onCard = id == IDC_BTN_TEST || id == IDC_BTN_CLEARHISTORY || id == IDC_BTN_DASHBOARD;
+    RECT r = dis->rcItem;
+    float scale = r.bottom > 0 ? r.bottom / 34.f : 1.f;
+    COLORREF back = onCard ? g_pal.card : g_pal.bg;
+    COLORREF face = primary ? g_pal.accent : pressed ? g_pal.btnPressed : g_pal.card;
+    COLORREF edge = pressed ? g_pal.accent : g_pal.border;
+    if (disabled) { face = g_pal.bg; edge = g_pal.border; }
+
+    {
+        Graphics g(dis->hDC);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.Clear(C(back));
+        GraphicsPath path;
+        AddRound(path, 1, 1, (float)(r.right - 3), (float)(r.bottom - 3), 7 * scale);
+        SolidBrush brush(C(face));
+        g.FillPath(&brush, &path);
+        if (!primary) { Pen pen(C(edge)); g.DrawPath(&pen, &path); }
+    }
+    wchar_t text[64];
+    GetWindowTextW(dis->hwndItem, text, 64);
+    auto old = SelectObject(dis->hDC, st->hFont);
+    SetBkMode(dis->hDC, TRANSPARENT);
+    SetTextColor(dis->hDC, disabled ? g_pal.sub : primary ? RGB(255,255,255) : g_pal.text);
+    DrawTextW(dis->hDC, text, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(dis->hDC, old);
+    if (dis->itemState & ODS_FOCUS) { RECT f = r; InflateRect(&f, -4, -4); DrawFocusRect(dis->hDC, &f); }
+}
+
+static void ApplyTitleBar(HWND hWnd) {
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT(WINAPI* PFN_SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+    auto set = (PFN_SetAttr)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (!set) return;
+    BOOL dark = g_pal.dark ? TRUE : FALSE;
+    if (FAILED(set(hWnd, 20, &dark, sizeof(dark)))) set(hWnd, 19, &dark, sizeof(dark));
 }
 
 // ─── 窗口过程 ───
@@ -237,26 +390,73 @@ static LRESULT CALLBACK DlgWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
 
     switch (msg) {
     case WM_CREATE: {
-        // lParam 是 CREATESTRUCT*，其 lpCreateParams 就是我们传入的 DlgState*
         CREATESTRUCTW* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         st = reinterpret_cast<DlgState*>(cs->lpCreateParams);
         SetWindowLongPtrW(hWnd, GWLP_USERDATA, (LONG_PTR)st);
         st->hDlg = hWnd;
         CreateControls(hWnd, st);
+        ApplyTitleBar(hWnd);
         return 0;
     }
+
+    case WM_ERASEBKGND:
+        return 1;   // 背景统一在 WM_PAINT 里画
+
+    case WM_PAINT:
+        if (st) PaintDialog(hWnd, st);
+        return 0;
+
+    case WM_DRAWITEM:
+        if (st) DrawButton((LPDRAWITEMSTRUCT)lParam, st);
+        return TRUE;
+
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        // 输入框、下拉列表
+        SetTextColor((HDC)wParam, g_pal.text);
+        SetBkColor((HDC)wParam, g_pal.field);
+        return (LRESULT)(st ? st->hbrField : GetStockObject(WHITE_BRUSH));
+
+    case WM_CTLCOLORSTATIC: {
+        HDC dc = (HDC)wParam;
+        HWND ctrl = (HWND)lParam;
+        int id = GetDlgCtrlID(ctrl);
+        if (id == IDC_STATIC_STATUS) {
+            SetTextColor(dc, st && st->statusTone == 1 ? g_pal.accent
+                          : st && st->statusTone == 2 ? g_pal.danger : g_pal.sub);
+        } else {
+            SetTextColor(dc, (id >= IDC_TITLE_DEVICE && id <= IDC_TITLE_AC) ? g_pal.text : g_pal.sub);
+        }
+        SetBkColor(dc, g_pal.card);
+        return (LRESULT)(st ? st->hbrCard : GetStockObject(WHITE_BRUSH));
+    }
+
+    case WM_CTLCOLORBTN:
+        // 复选框（自绘按钮不发送此消息）
+        SetTextColor((HDC)wParam, g_pal.text);
+        SetBkColor((HDC)wParam, g_pal.card);
+        return (LRESULT)(st ? st->hbrCard : GetStockObject(WHITE_BRUSH));
+
+    case WM_SETTINGCHANGE:
+        if (lParam && wcscmp((const wchar_t*)lParam, L"ImmersiveColorSet") == 0 && st) {
+            InitPalette();
+            CreateGdi(st, GetWindowDpi(hWnd));
+            ThemeChildren(hWnd, g_pal.dark);
+            ApplyTitleBar(hWnd);
+            RedrawWindow(hWnd, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+        break;
 
     case WM_COMMAND: {
         if (!st) break;
         int id = LOWORD(wParam);
 
-        if (id == IDC_BTN_OK) {
-            if (SaveFromDialog(st)) {
-                st->result = true;
-                st->closed = true;
-                DestroyWindow(hWnd);
-            }
-        } else if (id == IDC_BTN_CANCEL) {
+        if (id == IDC_BTN_OK || id == IDOK) {
+            SaveFromDialog(st);
+            st->result = true;
+            st->closed = true;
+            DestroyWindow(hWnd);
+        } else if (id == IDC_BTN_CANCEL || id == IDCANCEL) {   // 取消按钮或 Esc 键
             st->result = false;
             st->closed = true;
             DestroyWindow(hWnd);
@@ -266,11 +466,11 @@ static LRESULT CALLBACK DlgWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
             GetWindowTextW(st->hEditToken, tokenBuf, 256);
 
             if (wcslen(ipBuf) == 0 || wcslen(tokenBuf) == 0) {
-                SetWindowTextW(st->hStaticStatus, L"请填写 IP 和 Token");
+                SetStatus(st, L"请填写 IP 和 Token", 2);
                 break;
             }
-            SetWindowTextW(st->hStaticStatus, L"正在连接...");
-            UpdateWindow(hWnd);
+            SetStatus(st, L"正在连接…", 0);
+            UpdateWindow(st->hStaticStatus);
 
             char ip[256], token[256];
             WideCharToMultiByte(CP_UTF8, 0, ipBuf,    -1, ip,    256, NULL, NULL);
@@ -280,21 +480,21 @@ static LRESULT CALLBACK DlgWndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lP
                 MiioDevice dev(ip, token, 5000);
                 double watts = 0;
                 if (dev.GetPower(watts)) {
-                    wchar_t msg2[128];
-                    swprintf_s(msg2, L"连接成功！当前功率：%.1fW", watts);
-                    SetWindowTextW(st->hStaticStatus, msg2);
+                    wchar_t msg[128];
+                    swprintf_s(msg, L"连接成功，当前功率 %.1f W", watts);
+                    SetStatus(st, msg, 1);
                 } else {
-                    SetWindowTextW(st->hStaticStatus, L"连接失败，请检查 IP/Token 和网络");
+                    SetStatus(st, L"连接失败，请检查 IP、Token 和网络", 2);
                 }
             } catch (...) {
-                SetWindowTextW(st->hStaticStatus, L"连接异常，请检查 IP/Token");
+                SetStatus(st, L"连接异常，请检查 IP、Token", 2);
             }
         } else if (id == IDC_BTN_CLEARHISTORY) {
             if (MessageBoxW(hWnd, L"确定要清除所有功率历史记录吗？此操作不可撤销。",
-                            L"确认", MB_YESNO | MB_ICONQUESTION) == IDYES) {
-                auto path = ConfigManager::Instance().GetHistoryFilePath();
-                DeleteFileW(path.c_str());
-                SetWindowTextW(st->hStaticStatus, L"历史记录已清除");
+                            L"确认", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES) {
+                if (auto* p = MijiaPluginInstance()) p->ClearHistory();
+                else DeleteFileW(ConfigManager::Instance().GetHistoryFilePath().c_str());
+                SetStatus(st, L"历史记录已清除", 1);
             }
         } else if (id == IDC_BTN_DASHBOARD) {
             if (auto* p = MijiaPluginInstance()) p->OpenDashboard(NULL);
@@ -323,7 +523,7 @@ static ATOM RegisterDlgClass(HINSTANCE hInst) {
         wc.lpfnWndProc   = DlgWndProc;
         wc.hInstance     = hInst;
         wc.hCursor       = LoadCursorW(NULL, IDC_ARROW);
-        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        wc.hbrBackground = nullptr;                 // 背景自绘
         wc.lpszClassName = L"MijiaPowerOptDlg";
         wc.hIcon         = LoadIconW(NULL, IDI_APPLICATION);
         atom = RegisterClassExW(&wc);
@@ -335,37 +535,39 @@ static ATOM RegisterDlgClass(HINSTANCE hInst) {
 bool COptionsDlg::Show(HWND hParent) {
     HINSTANCE hInst = hParent
         ? (HINSTANCE)GetWindowLongPtrW(hParent, GWLP_HINSTANCE)
-        : GetModuleHandleW(NULL);
+        : GetModuleHandleW(nullptr);
 
     RegisterDlgClass(hInst);
+    InitPalette();
 
     DlgState state;
 
-    // 计算居中坐标 - 宽敞的大窗口布局（按 DPI 缩放）
+    // 尺寸按 DPI 缩放，位置在父窗口所在显示器的工作区内居中
     UINT dpi = GetWindowDpi(hParent ? hParent : nullptr);
     int W = MulDiv(520, dpi, 96);
-    int H = MulDiv(660, dpi, 96);
+    int H = MulDiv(628, dpi, 96);
     int px = CW_USEDEFAULT, py = CW_USEDEFAULT;
-    if (hParent) {
-        RECT rc{};
-        GetWindowRect(hParent, &rc);
-        px = rc.left + (rc.right  - rc.left - W) / 2;
-        py = rc.top  + (rc.bottom - rc.top  - H) / 2;
-        if (px < 0) px = 0;
-        if (py < 0) py = 0;
+    MONITORINFO mi{ sizeof(mi) };
+    if (GetMonitorInfoW(MonitorFromWindow(hParent, MONITOR_DEFAULTTOPRIMARY), &mi)) {
+        px = mi.rcWork.left + (mi.rcWork.right  - mi.rcWork.left - W) / 2;
+        py = mi.rcWork.top  + (mi.rcWork.bottom - mi.rcWork.top  - H) / 2;
     }
+
+    ULONG_PTR gdiToken = 0;
+    GdiplusStartupInput gdiInput;
+    GdiplusStartup(&gdiToken, &gdiInput, nullptr);
 
     HWND hDlg = CreateWindowExW(
         WS_EX_DLGMODALFRAME | WS_EX_TOPMOST,
         L"MijiaPowerOptDlg",
         L"米家空调伴侣 - 设置",
-        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU,
+        WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN,
         px, py, W, H,
-        hParent, NULL, hInst,
+        hParent, nullptr, hInst,
         &state   // 传给 WM_CREATE 的 CREATESTRUCT::lpCreateParams
     );
 
-    if (!hDlg) return false;
+    if (!hDlg) { GdiplusShutdown(gdiToken); return false; }
 
     // 禁用父窗口（实现模态效果）
     if (hParent) EnableWindow(hParent, FALSE);
@@ -374,7 +576,7 @@ bool COptionsDlg::Show(HWND hParent) {
 
     // 消息循环：只处理此对话框的消息，不 PostQuitMessage
     MSG msg{};
-    while (!state.closed && GetMessageW(&msg, NULL, 0, 0) > 0) {
+    while (!state.closed && GetMessageW(&msg, nullptr, 0, 0) > 0) {
         if (!IsWindow(hDlg)) break;
         if (!IsDialogMessageW(hDlg, &msg)) {
             TranslateMessage(&msg);
@@ -384,6 +586,8 @@ bool COptionsDlg::Show(HWND hParent) {
 
     // 如果窗口还活着（用户关闭了消息循环之外），强制销毁
     if (IsWindow(hDlg)) DestroyWindow(hDlg);
+    DeleteGdi(&state);
+    GdiplusShutdown(gdiToken);
 
     // 恢复父窗口
     if (hParent) {
