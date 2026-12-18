@@ -37,7 +37,7 @@ using namespace Gdiplus;
 #define IDC_STATIC_MODE_LABEL 2033
 #define IDC_STATIC_FAN_LABEL  2034
 
-static const wchar_t* MODE_LABELS[] = { L"自动", L"制冷", L"除湿", L"送风", L"制热" };
+static const wchar_t* MODE_LABELS[] = { L"自动", L"制冷", L"除湿", L"制热", L"送风" };
 static const wchar_t* FAN_LABELS[]  = { L"自动", L"低", L"中", L"高" };
 
 // ─── 单实例句柄 / 全局字体 / 主题 ───
