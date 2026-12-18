@@ -106,7 +106,7 @@ struct DlgState {
     UINT dpi = 96;
     int statusTone = 0;   // 状态行：0 普通 / 1 成功 / 2 失败
     // 控件的逻辑坐标，屏幕缩放比例变化时据此重新排布
-    struct Item { HWND h; int x, y, w, h; bool title; };
+    struct Item { HWND hwnd; int x, y, w, h; bool title; };
     std::vector<Item> items;
 };
 
@@ -146,9 +146,9 @@ static void ApplyLayout(HWND hWnd, DlgState* st, UINT dpi) {
     // 下拉框的行高只能在调整窗口尺寸之前设置
     if (IsWindow(st->hComboDecimal)) SendMessageW(st->hComboDecimal, CB_SETITEMHEIGHT, (WPARAM)-1, S(22));
     for (const auto& it : st->items) {
-        if (!IsWindow(it.h)) continue;
-        SendMessageW(it.h, WM_SETFONT, (WPARAM)(it.title ? st->hFontTitle : st->hFont), FALSE);
-        SetWindowPos(it.h, nullptr, S(it.x), S(it.y), S(it.w), S(it.h),
+        if (!IsWindow(it.hwnd)) continue;
+        SendMessageW(it.hwnd, WM_SETFONT, (WPARAM)(it.title ? st->hFontTitle : st->hFont), FALSE);
+        SetWindowPos(it.hwnd, nullptr, S(it.x), S(it.y), S(it.w), S(it.h),
                      SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
     }
 }
