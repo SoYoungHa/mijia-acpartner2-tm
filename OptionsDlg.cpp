@@ -8,8 +8,10 @@
 #include <commctrl.h>
 #include <ole2.h>          // GDI+ 依赖 COM 类型，WIN32_LEAN_AND_MEAN 会排除，需显式引入
 #include <gdiplus.h>
+#include <uxtheme.h>       // SetWindowTheme
 #include <string>
 #pragma comment(lib, "gdiplus.lib")
+#pragma comment(lib, "uxtheme.lib")
 using namespace Gdiplus;
 
 // 控件 ID（不与 Windows SDK 宏冲突）
