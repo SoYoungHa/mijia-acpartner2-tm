@@ -50,10 +50,15 @@ struct Theme {
     bool dark;
     COLORREF bg, text, sub, grid, cardBorder;
     COLORREF btnFace, btnActive, btnHover;
+    COLORREF danger;                     // 错误提示
     COLORREF powerLine, energyLine;   // 蓝青 / 橙
 };
 static Theme g_theme;
 static HBRUSH g_hbrBg = nullptr;   // 静态控件背景刷（= 窗口背景色）
+
+// 后台请求完成时投递的私有消息
+#define WM_APP_AC_DONE (WM_APP + 1)
+static const wchar_t* const HINT_TEMP = L"设定温度范围 16–30 ℃";
 
 static bool IsSystemDark() {
     HKEY k; DWORD val = 1, sz = sizeof(val);
@@ -73,15 +78,29 @@ static void InitTheme() {
         g_theme.btnFace = RGB(50,50,58);
         g_theme.btnActive = RGB(0,123,123); g_theme.btnHover = RGB(64,64,74);
         g_theme.powerLine = RGB(38,194,188); g_theme.energyLine = RGB(240,150,60);
+        g_theme.danger = RGB(240,110,100);
     } else {
         g_theme.bg = RGB(244,245,247);  g_theme.text = RGB(28,30,36);   g_theme.sub = RGB(108,114,128);
         g_theme.grid = RGB(228,232,238);g_theme.cardBorder = RGB(216,222,230);
         g_theme.btnFace = RGB(255,255,255);
         g_theme.btnActive = RGB(0,121,117);  g_theme.btnHover = RGB(238,240,244);
         g_theme.powerLine = RGB(0,125,117); g_theme.energyLine = RGB(196,87,18);
+        g_theme.danger = RGB(196,60,50);
     }
     if (g_hbrBg) DeleteObject(g_hbrBg);
     g_hbrBg = CreateSolidBrush(g_theme.btnFace);
+}
+// 标题栏跟随深浅色（系统深色时不再是一圈白框）
+static void ApplyTitleBar(HWND hWnd) {
+    HMODULE dwm = GetModuleHandleW(L"dwmapi.dll");
+    if (!dwm) dwm = LoadLibraryW(L"dwmapi.dll");
+    if (!dwm) return;
+    typedef HRESULT(WINAPI* PFN_SetAttr)(HWND, DWORD, LPCVOID, DWORD);
+    auto set = (PFN_SetAttr)GetProcAddress(dwm, "DwmSetWindowAttribute");
+    if (!set) return;
+    BOOL dark = g_theme.dark ? TRUE : FALSE;
+    // 20 = DWMWA_USE_IMMERSIVE_DARK_MODE（旧版系统为 19）
+    if (FAILED(set(hWnd, 20, &dark, sizeof(dark)))) set(hWnd, 19, &dark, sizeof(dark));
 }
 static Color C(COLORREF c, int a = 255) {
     return Color((BYTE)a, GetRValue(c), GetGValue(c), GetBValue(c));
@@ -148,8 +167,7 @@ static void LayoutControls(HWND window) {
     place(IDC_COMBO_FAN,496+3*step,119,90,36);
     place(IDC_BTN_SWING,w-138,119,100,36);
     place(IDC_STATIC_AC,142,76,w-480,30);
-    place(IDC_BTN_REFRESH,w-310,76,72,30);
-    place(IDC_BTN_DETECT,w-230,76,92,30);
+    place(IDC_BTN_REFRESH,w-216,76,72,30);
     place(IDC_BTN_DIAG,w-130,76,92,30);
     place(IDC_STATIC_ERR,38,163,w-76,24);
     for (int i=0;i<4;++i) place(IDC_BTN_10M+i,w-348+82*i,207,78,32);
@@ -236,7 +254,6 @@ void CDashboardDlg::OnInitDialog(HWND hWnd, Ctx* ctx) {
     ctx->hFan = add(IDC_COMBO_FAN,L"—");
     ctx->hSwing = add(IDC_BTN_SWING,L"摆风 · 关");
     add(IDC_BTN_REFRESH,L"刷新");
-    add(IDC_BTN_DETECT,L"探测型号");
     add(IDC_BTN_DIAG,L"测试通信");
     DWORD label = SS_LEFT|SS_CENTERIMAGE|SS_ENDELLIPSIS|SS_NOPREFIX;
     ctx->hAcStatus = add(IDC_STATIC_AC,L"",L"STATIC",label);
@@ -246,25 +263,95 @@ void CDashboardDlg::OnInitDialog(HWND hWnd, Ctx* ctx) {
     add(IDC_BTN_24H,L"24 小时");
     add(IDC_BTN_7D,L"7 天");
     if (!ctx->acEnabled) {
-        for (HWND h : { ctx->hPower, ctx->hTemp, ctx->hMode, ctx->hFan, ctx->hSwing,
-                        GetDlgItem(hWnd, IDC_BTN_TDN), GetDlgItem(hWnd, IDC_BTN_TUP),
-                        GetDlgItem(hWnd, IDC_BTN_REFRESH), GetDlgItem(hWnd, IDC_BTN_DIAG) }) {
-            if (h) EnableWindow(h, FALSE);
-        }
-        SetWindowTextW(ctx->hErr, L"提示：在插件“选项”中勾选“启用空调控制”后即可使用控制面板。");
+        SetHint(ctx, L"提示：在插件“选项”中勾选“启用空调控制”后即可使用控制面板。", false);
     }
 
     LayoutControls(hWnd);
+    UpdateAcUi(ctx);
     SetTimer(hWnd, 1, 2000, NULL);
 }
 
 // ─── 读取空调状态并更新 UI ───
-void CDashboardDlg::RefreshAc(Ctx* ctx) {
-    if (!ctx->acEnabled) return;
-    ctx->plugin->AcRefreshState(ctx->ac);
-    int pw = 0;
-    if (ctx->plugin->AcGetPowerState(pw)) ctx->ac.power = pw;
+void CDashboardDlg::RefreshAc(Ctx* ctx, bool userInitiated) {
+    if (!ctx->acEnabled || ctx->busy) return;
+    ctx->pendingRefresh = true;
+    ctx->pendingUser = userInitiated;
+    if (userInitiated) SetHint(ctx, L"正在读取设备状态…", false);
+    auto plugin = ctx->plugin;
+    RunAsync(GetParent(ctx->hTemp), ctx, [plugin](AcState& st) {
+        return plugin->AcRefreshState(st);   // 返回值已包含开关状态
+    });
+}
+
+// 网络请求放到后台线程，设备离线或响应慢时窗口不会被超时卡住
+void CDashboardDlg::RunAsync(HWND hWnd, Ctx* ctx, const std::function<bool(AcState&)>& action) {
+    if (ctx->busy) return;
+    auto shared = std::make_shared<Ctx::Shared>();
+    shared->state = ctx->ac;
+    ctx->worker = shared;
+    ctx->busy = true;
     UpdateAcUi(ctx);
+    auto plugin = ctx->plugin;
+    plugin->AcBeginCall();
+    std::thread([hWnd, shared, plugin, action] {
+        bool ok = false;
+        try { ok = action(shared->state); } catch (...) {}
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        shared->ok = ok;
+        PostMessageW(hWnd, WM_APP_AC_DONE, 0, 0);
+        plugin->AcEndCall();
+    }).detach();
+}
+
+// 把设备状态拼成一行可读文字
+static std::wstring FormatStatus(const AcState& ac) {
+    std::wstring s = ac.power==1 ? L"开机" : ac.power==0 ? L"已关机" : L"未知";
+    if (ac.mode >= 0) s += L" · " + std::wstring(MODE_LABELS[ac.mode]);
+    if (ac.temp >= 0) s += L" · " + std::to_wstring(ac.temp) + L"℃";
+    if (ac.fan  >= 0) s += L" · " + std::wstring(FAN_LABELS[ac.fan]) + L"风";
+    if (ac.swing >= 0) s += ac.swing ? L" · 摆风开" : L" · 摆风关";
+    return s;
+}
+
+void CDashboardDlg::SetHint(Ctx* ctx, const std::wstring& text, bool isError) {
+    ctx->error = isError;
+    SetWindowTextW(ctx->hErr, text.c_str());
+    InvalidateRect(ctx->hErr, nullptr, TRUE);
+}
+
+void CDashboardDlg::OnAcDone(HWND hWnd, Ctx* ctx) {
+    (void)hWnd;
+    auto shared = ctx->worker;
+    if (!shared) return;
+    bool ok; AcState st;
+    {
+        std::lock_guard<std::mutex> lock(shared->mutex);
+        ok = shared->ok;
+        st = shared->state;
+    }
+    ctx->worker.reset();
+    ctx->busy = false;
+    ctx->ac = st;
+
+    const bool wasRefresh = ctx->pendingRefresh;
+    const bool byUser = ctx->pendingUser;
+    if (wasRefresh) {
+        const bool wasStale = ctx->stale;
+        ctx->stale = !ok;
+        if (ok) {
+            if (byUser) SetHint(ctx, L"设备状态："+FormatStatus(ctx->ac), false);
+            else if (wasStale) SetHint(ctx, HINT_TEMP, false);   // 恢复后撤掉过期提示
+        } else {
+            SetHint(ctx, byUser ? L"读取失败：设备未连接或通信错误"
+                                : L"读取失败，显示的是上一次的状态", true);
+        }
+    } else {
+        if (ok) SetHint(ctx, ctx->pendingText.empty() ? st.lastError : ctx->pendingText, false);
+        else SetHint(ctx, st.lastError.empty() ? L"操作失败" : st.lastError, true);
+    }
+    UpdateAcUi(ctx);
+    // 设置成功后再回读一次，界面以设备实际返回的状态为准
+    if (!wasRefresh && ok) RefreshAc(ctx, false);
 }
 
 void CDashboardDlg::UpdateAcUi(Ctx* ctx) {
@@ -286,8 +373,17 @@ void CDashboardDlg::UpdateAcUi(Ctx* ctx) {
 
     SetWindowTextW(ctx->hAcStatus,ctx->ac.power==1 ? L"已开机" : ctx->ac.power==0 ? L"已关机" : L"状态未知");
     HWND parent = GetParent(ctx->hTemp);
-    EnableWindow(GetDlgItem(parent,IDC_BTN_TDN),ctx->ac.temp<0 || ctx->ac.temp>16);
-    EnableWindow(GetDlgItem(parent,IDC_BTN_TUP),ctx->ac.temp<30);
+    // 指令执行期间暂时禁用控件，避免重复发送
+    bool on = ctx->acEnabled && !ctx->busy;
+    for (HWND h : { ctx->hPower, ctx->hMode, ctx->hFan, ctx->hSwing,
+                    GetDlgItem(parent,IDC_BTN_TDN), GetDlgItem(parent,IDC_BTN_TUP),
+                    GetDlgItem(parent,IDC_BTN_REFRESH), GetDlgItem(parent,IDC_BTN_DIAG) }) {
+        if (h) EnableWindow(h,on);
+    }
+    if (on) {
+        EnableWindow(GetDlgItem(parent,IDC_BTN_TDN),ctx->ac.temp<0 || ctx->ac.temp>16);
+        EnableWindow(GetDlgItem(parent,IDC_BTN_TUP),ctx->ac.temp<30);
+    }
 }
 
 
@@ -509,9 +605,10 @@ static void DrawButton(LPDRAWITEMSTRUCT dis,int win) {
 
 void CDashboardDlg::OnTimer(HWND hWnd, Ctx* ctx) {
     // 重绘图表区（跟随窗口宽度）
-    (void)ctx;
     RECT crc; GetClientRect(hWnd, &crc);
     InvalidateRect(hWnd, &crc, FALSE);
+    // 每 10 秒回读一次设备状态：用遥控器或手机改了空调，面板也会跟上
+    if (ctx->acEnabled && !ctx->busy && ++ctx->ticks % 5 == 0) RefreshAc(ctx, false);
 }
 
 // ─── 窗口过程 ───
@@ -526,7 +623,8 @@ LRESULT CALLBACK CDashboardDlg::DlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
         GdiplusStartup(&tok, &si, NULL);
         SetPropW(hWnd, L"GTOK", (HANDLE)tok);
         OnInitDialog(hWnd, ctx);
-        RefreshAc(ctx);
+        ApplyTitleBar(hWnd);
+        RefreshAc(ctx, false);
         return 0;
     }
     ctx = (Ctx*)GetWindowLongPtrW(hWnd, GWLP_USERDATA);
@@ -535,7 +633,8 @@ LRESULT CALLBACK CDashboardDlg::DlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
     case WM_ERASEBKGND: return 1;
     case WM_CTLCOLORSTATIC: {
         HDC dc=(HDC)wParam;
-        SetTextColor(dc,GetDlgCtrlID((HWND)lParam)==IDC_STATIC_TEMP?g_theme.text:g_theme.sub);
+        HWND ctrl=(HWND)lParam;
+        SetTextColor(dc,(ctrl==ctx->hTemp?g_theme.text:ctrl==ctx->hErr && ctx->error?g_theme.danger:g_theme.sub));
         SetBkColor(dc,g_theme.btnFace);
         return (LRESULT)g_hbrBg;
     }
@@ -545,32 +644,37 @@ LRESULT CALLBACK CDashboardDlg::DlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
     case WM_COMMAND: {
         if (!ctx) break;
         int id = LOWORD(wParam);
+        auto plugin = ctx->plugin;
+        // 发送一条指令：先提示“正在发送”，完成后在 OnAcDone 里显示结果
+        auto Send = [&](const wchar_t* waiting, const wchar_t* done,
+                        const std::function<bool(AcState&)>& action) {
+            ctx->pendingRefresh = false;
+            ctx->pendingText = done;
+            SetHint(ctx, waiting, false);
+            RunAsync(hWnd, ctx, action);
+        };
         if (id == IDC_BTN_10M || id == IDC_BTN_1H || id == IDC_BTN_24H || id == IDC_BTN_7D) {
             ctx->winSec=ranges[id-IDC_BTN_10M];
             ctx->hover=-1;
             RedrawWindow(hWnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+        } else if (ctx->busy) {
+            // 有指令正在执行，忽略新的点击
         } else if (id == IDC_BTN_POWER) {
             bool on = (ctx->ac.power != 1);
-            if (ctx->plugin->AcSetPower(on, ctx->ac))
-                SetWindowTextW(ctx->hErr, on ? L"已发送开机指令" : L"已发送关机指令");
-            else
-                SetWindowTextW(ctx->hErr, ctx->ac.lastError.c_str());
-            UpdateAcUi(ctx);
+            Send(L"正在发送指令…", on ? L"已发送开机指令" : L"已发送关机指令",
+                 [plugin,on](AcState& st) { return plugin->AcSetPower(on, st); });
         } else if (id == IDC_BTN_TDN) {
             int t = ctx->ac.temp; if (t < 0) t = 26; if (t > 16) t--;
-            if (ctx->plugin->AcSetTemp(t, ctx->ac)) SetWindowTextW(ctx->hErr, L"温度已设置");
-            else SetWindowTextW(ctx->hErr, ctx->ac.lastError.c_str());
-            UpdateAcUi(ctx);
+            Send(L"正在发送指令…", L"温度已设置",
+                 [plugin,t](AcState& st) { return plugin->AcSetTemp(t, st); });
         } else if (id == IDC_BTN_TUP) {
             int t = ctx->ac.temp; if (t < 0) t = 26; if (t < 30) t++;
-            if (ctx->plugin->AcSetTemp(t, ctx->ac)) SetWindowTextW(ctx->hErr, L"温度已设置");
-            else SetWindowTextW(ctx->hErr, ctx->ac.lastError.c_str());
-            UpdateAcUi(ctx);
+            Send(L"正在发送指令…", L"温度已设置",
+                 [plugin,t](AcState& st) { return plugin->AcSetTemp(t, st); });
         } else if (id == IDC_BTN_SWING) {
             int s = (ctx->ac.swing == 1) ? 0 : 1;
-            if (ctx->plugin->AcSetSwing(s, ctx->ac)) SetWindowTextW(ctx->hErr, L"摆风已设置");
-            else SetWindowTextW(ctx->hErr, ctx->ac.lastError.c_str());
-            UpdateAcUi(ctx);
+            Send(L"正在发送指令…", L"摆风已设置",
+                 [plugin,s](AcState& st) { return plugin->AcSetSwing(s, st); });
         } else if (id == IDC_COMBO_MODE || id == IDC_COMBO_FAN) {
             bool mode = id == IDC_COMBO_MODE;
             int current = mode ? ctx->ac.mode : ctx->ac.fan;
@@ -583,40 +687,44 @@ LRESULT CALLBACK CDashboardDlg::DlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             GetWindowRect(GetDlgItem(hWnd,id),&r);
             int choice = TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY,r.left,r.bottom,0,hWnd,nullptr);
             DestroyMenu(menu);
-            if (!choice || choice-1==current || !IsWindow(hWnd)) return 0;
-            bool ok = mode ? ctx->plugin->AcSetMode(choice-1,ctx->ac)
-                           : ctx->plugin->AcSetFan(choice-1,ctx->ac);
-            SetWindowTextW(ctx->hErr,ok ? (mode ? L"模式已设置" : L"风速已设置") : ctx->ac.lastError.c_str());
-            UpdateAcUi(ctx);
+            if (!choice || choice-1==current || !IsWindow(hWnd) || ctx->busy) return 0;
+            if (mode)
+                Send(L"正在发送指令…", L"模式已设置",
+                     [plugin,choice](AcState& st) { return plugin->AcSetMode(choice-1, st); });
+            else
+                Send(L"正在发送指令…", L"风速已设置",
+                     [plugin,choice](AcState& st) { return plugin->AcSetFan(choice-1, st); });
         } else if (id == IDC_BTN_REFRESH) {
-            RefreshAc(ctx);
-            SetWindowTextW(ctx->hErr, ctx->ac.lastError.empty() ? L"已刷新" : ctx->ac.lastError.c_str());
-        } else if (id == IDC_BTN_DETECT) {
-            std::wstring model;
-            if (ctx->plugin->AcDetectModel(model))
-                SetWindowTextW(ctx->hErr, (L"状态：" + model).c_str());
-            else
-                SetWindowTextW(ctx->hErr, L"探测失败：设备未连接或通信错误");
-            InvalidateRect(hWnd, NULL, FALSE);
+            RefreshAc(ctx, true);
         } else if (id == IDC_BTN_DIAG) {
-            AcState t;
-            bool ok = ctx->plugin->AcRefreshState(t);
-            if (ok && t.lastCode == 0)
-                SetWindowTextW(ctx->hErr, L"通信正常，状态读取成功");
-            else if (!t.lastError.empty())
-                SetWindowTextW(ctx->hErr, t.lastError.c_str());
-            else
-                SetWindowTextW(ctx->hErr, L"测试失败");
-            UpdateAcUi(ctx);
+            Send(L"正在测试通信…", L"",
+                 [plugin](AcState& st) {
+                     if (!plugin->AcRefreshState(st)) return false;
+                     st.lastError = L"通信正常，状态读取成功";
+                     return true;
+                 });
         }
         break;
     }
+    case WM_APP_AC_DONE:
+        if (ctx) OnAcDone(hWnd, ctx);
+        return 0;
     case WM_TIMER:
         if (ctx) OnTimer(hWnd, ctx);
         break;
+    case WM_SETTINGCHANGE:
+        // 运行中切换系统深浅色，面板立即跟随
+        if (lParam && wcscmp((const wchar_t*)lParam,L"ImmersiveColorSet")==0 && ctx) {
+            InitTheme();
+            ApplyTitleBar(hWnd);
+            LayoutControls(hWnd);
+        }
+        break;
     case WM_GETMINMAXINFO: {
         auto info=(MINMAXINFO*)lParam;
-        info->ptMinTrackSize={640,510};
+        // 最小尺寸随 DPI 缩放，高分屏上缩到最小时界面不会挤成一团
+        UINT dpi=GetWindowDpi(hWnd);
+        info->ptMinTrackSize={MulDiv(640,dpi,96),MulDiv(510,dpi,96)};
         return 0;
     }
     case WM_DPICHANGED: {

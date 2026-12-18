@@ -37,6 +37,9 @@ public:
     double GetCurrentWatts() const;
     bool   HasData() const;
 
+    // 清空内存中的全部记录
+    void   Clear();
+
     // 统计
     PowerStats GetStats(int seconds) const;       // 实时段
     PowerStats GetLongStats(int hours) const;     // 长期段

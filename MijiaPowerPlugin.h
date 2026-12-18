@@ -119,6 +119,11 @@ public:
     bool AcSetSwing(int s, AcState& out);     // 设置摆风
     bool AcDetectModel(std::wstring& out);    // 探测设备 model
     void OpenDashboard(HWND hParent);         // 打开图表+控制面板
+    void ClearHistory();                      // 清空内存与文件中的历史记录
+
+    // 控制面板在后台线程调用 Ac* 前后配对使用，析构时会等待在途请求结束
+    void AcBeginCall() { ++m_acCalls; }
+    void AcEndCall()   { --m_acCalls; }
 
 private:
     ITrafficMonitor*   m_pTM = nullptr;
@@ -158,6 +163,7 @@ private:
 
     std::unique_ptr<MiioDevice> m_device;
     mutable std::mutex          m_deviceMutex;
+    std::atomic<int>            m_acCalls{ 0 };   // 在途的空调控制请求数
 };
 
 // 供 OptionsDlg 等获取插件单例

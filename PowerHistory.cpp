@@ -42,6 +42,15 @@ bool PowerHistory::HasData() const {
     return !m_realtime.empty();
 }
 
+void PowerHistory::Clear() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_realtime.clear();
+    m_longterm.clear();
+    m_lastMinTs = 0.0;
+    m_savedMinute = 0.0;
+    m_savedRecent = 0.0;
+}
+
 std::vector<PowerSample> PowerHistory::GetRecentSamples(int seconds) const {
     std::lock_guard<std::mutex> lock(m_mutex);
     double cutoff = Now() - seconds;

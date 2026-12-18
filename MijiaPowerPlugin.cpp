@@ -133,7 +133,8 @@ CMijiaPowerPlugin::~CMijiaPowerPlugin() {
     m_stopFlag = true;
     if (m_sampleThread.joinable())
         m_sampleThread.join();
-
+    // 等待控制面板发出的在途请求返回（最多约 6 秒，即一次网络超时）
+    for (int i = 0; m_acCalls && i < 600; ++i) Sleep(10);
     // 保存今日用电量与历史记录
     auto& cfg = ConfigManager::Instance().Get();
     cfg.energyTodayWh = m_todayWh.load();
@@ -352,7 +353,7 @@ const wchar_t* CMijiaPowerPlugin::GetInfo(PluginInfoIndex index) {
     case TMI_AUTHOR:      return L"MijiaPlug";
     case TMI_COPYRIGHT:   return L"2024 MijiaPlug";
     case TMI_URL:         return L"";
-    case TMI_VERSION:     return L"1.4.1";
+    case TMI_VERSION:     return L"1.5.0";
     default:              return L"";
     }
 }
@@ -554,6 +555,14 @@ bool CMijiaPowerPlugin::AcDetectModel(std::wstring& out) {
 
 void CMijiaPowerPlugin::OpenDashboard(HWND hParent) {
     CDashboardDlg::Show(hParent, this);
+}
+
+void CMijiaPowerPlugin::ClearHistory() {
+    // 只删文件是不够的：内存里的记录不清掉，图表要重启后才会变空
+    m_history.Clear();
+    auto path = ConfigManager::Instance().GetHistoryFilePath();
+    DeleteFileW(path.c_str());
+    DeleteFileW((path + L".recent").c_str());
 }
 
 // ─── 插件命令（右键菜单）───
