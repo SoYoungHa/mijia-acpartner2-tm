@@ -104,16 +104,22 @@ static Color C(COLORREF c, int a = 255) {
     return Color((BYTE)a, GetRValue(c), GetGValue(c), GetBValue(c));
 }
 
-// 圆角矩形路径
-static GraphicsPath MakeRoundRect(const RectF& r, float radius) {
+// 圆角矩形绘制（fill 填充色，edge 描边色）
+static void DrawRoundRect(Graphics& g, float x, float y, float w, float h, float radius,
+                          COLORREF fill, COLORREF edge, bool stroke) {
     GraphicsPath path;
     float d = radius * 2;
-    path.AddArc(r.X, r.Y, d, d, 180, 90);
-    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270, 90);
-    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0, 90);
-    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90, 90);
+    path.AddArc(x, y, d, d, 180, 90);
+    path.AddArc(x + w - d, y, d, d, 270, 90);
+    path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+    path.AddArc(x, y + h - d, d, d, 90, 90);
     path.CloseFigure();
-    return path;
+    SolidBrush brush(C(fill));
+    g.FillPath(&brush, &path);
+    if (stroke) {
+        Pen pen(C(edge), 1);
+        g.DrawPath(&pen, &path);
+    }
 }
 
 // ─── 取窗口 DPI ───
@@ -172,15 +178,8 @@ static void DrawButton(Graphics& g, HWND btn, DlgState* st, LPCWSTR text,
     else if (danger)   face = hover ? g_th.danger : g_th.btnFace;
     else               face = hover ? g_th.btnHover : g_th.btnFace;
 
-    GraphicsPath p = MakeRoundRect(RectF(0.5f, 0.5f, (float)w - 1, (float)h - 1), S(st, 8));
-    SolidBrush br(C(face));
-    g.FillPath(&br, &p);
-
-    // 描边
-    if (!primary && !danger) {
-        Pen pen(C(g_th.border), 1);
-        g.DrawPath(&pen, &p);
-    }
+    DrawRoundRect(g, 0.5f, 0.5f, (float)w - 1, (float)h - 1, S(st, 8),
+                  face, g_th.border, !primary && !danger);
 
     // 文字
     COLORREF txt = enabled ? (primary ? RGB(255, 255, 255) : g_th.text) : g_th.sub;
@@ -195,12 +194,9 @@ static void DrawButton(Graphics& g, HWND btn, DlgState* st, LPCWSTR text,
 
 // 卡片背景（GDI+ 圆角）
 static void DrawCard(Graphics& g, DlgState* st, CardRect c) {
-    GraphicsPath p = MakeRoundRect(RectF((float)S(st, c.x), (float)S(st, c.y),
-                                         (float)S(st, c.w), (float)S(st, c.h)), S(st, 12));
-    SolidBrush br(C(g_th.card));
-    g.FillPath(&br, &p);
-    Pen pen(C(g_th.border), 1);
-    g.DrawPath(&pen, &p);
+    DrawRoundRect(g, (float)S(st, c.x), (float)S(st, c.y),
+                  (float)S(st, c.w), (float)S(st, c.h), S(st, 12),
+                  g_th.card, g_th.border, true);
 }
 
 static void DrawSectionTitle(Graphics& g, DlgState* st, int x, int y, LPCWSTR text) {
