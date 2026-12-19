@@ -1,349 +1,98 @@
-# 米家空调伴侣 TrafficMonitor 插件
+# 米家空调伴侣 · TrafficMonitor 插件
 
-## v1.7.0 · 云端用电与电费估算
+在 Windows 任务栏查看空调的**实时功率**和**今日用电**。双击功率数值，就能调温、切换模式，或查看最近一小时的功率曲线。开启米家云同步后，还能查看电脑关机期间的每日用电，按月对比电量并估算电费。
 
-[下载最新版本](https://github.com/SoYoungHa/mijia-acpartner2-tm/releases/latest) · [云同步安装与使用](cloud/README.md)
+[下载发布版](https://github.com/SoYoungHa/mijia-acpartner2-tm/releases/latest) · [安装与升级](#安装与升级) · [云同步指南](cloud/README.md) · [常见问题](#常见问题)
 
-- **仅使用本地功能**可单独下载 `MijiaPower.dll`。退出 TrafficMonitor，将 DLL 放入 x64 版的插件目录，再启动并配置设备。
-- **使用米家云同步**请下载 `MijiaPower-1.7.0-x64.zip`。解压后按 [云同步说明](cloud/README.md) 安装或更新 Python 组件。用米家 App 扫码登录后，可查看每日记录和月度汇总、设置单价、导出 CSV。
-- 云端统计适用于大陆区米家空调伴侣 2（`lumi.acpartner.mcn02`）。主面板提供云端 7 天、30 天和按月视图。云端日用电可覆盖电脑关机时段，分钟级曲线仍依赖本地采样。
+| 空调控制与本地曲线 | 云端用电与电费明细 |
+|:---:|:---:|
+| [![空调控制面板，显示近一小时的功率和累计用电曲线](docs/images/dashboard.png)](docs/images/dashboard.png) | [![云端用电窗口，显示最近七天的用电量和预估电费](docs/images/cloud.png)](docs/images/cloud.png) |
 
-## 简介
+*截图使用模拟数据。点击图片可查看大图。*
 
-这是一个 TrafficMonitor 插件，可以在 Windows 任务栏实时显示米家空调伴侣 / 米家/酷控（cuco）智能插座的功率与用电量，并支持**功率图 / 电量图**查看与**电脑端空调控制**（开关、温度、模式、风速、摆风）。
+## 选择下载包
 
-![插件截图](空调伴侣.png)
+本插件在 Windows 上配合 [TrafficMonitor x64](https://github.com/zhongyang219/TrafficMonitor) 使用，已验证的设备为 **米家空调伴侣 2**（`lumi.acpartner.mcn02`）。其他型号能否读取功率取决于设备的局域网接口。当前云同步只支持中国大陆区的这一型号。
 
+| 下载 v1.7.0 | 适合的用法 | 运行要求 |
+| --- | --- | --- |
+| [MijiaPower.dll](https://github.com/SoYoungHa/mijia-acpartner2-tm/releases/download/v1.7.0/MijiaPower.dll) | 任务栏监测、空调控制、本地历史曲线 | 电脑和设备在同一局域网，无需 Python |
+| [完整包 ZIP](https://github.com/SoYoungHa/mijia-acpartner2-tm/releases/download/v1.7.0/MijiaPower-1.7.0-x64.zip) | 以上全部功能，另含米家日统计、月度对比、电费估算和 CSV 导出 | 云组件需要 Python 3.13、网络连接和米家 App 扫码授权 |
 
+## 安装与升级
 
-**主要功能：**
-- 📊 实时在任务栏显示功率（W），并在任务栏内联绘制功率迷你曲线
-- 💾 可选启用功率历史记录（按分钟采样，最多保存7天）
-- 📈 **功率图 / 电量图**：双击功率项或通过右键菜单打开面板，查看 10分钟/1小时/24小时/7天 的功率折线图与累计电量图，鼠标悬停可查看该时刻读数
-- 🌡️ **电脑控制空调**：在面板上开关空调、调节温度、切换模式（制冷/制热/除湿/送风/自动）、风速、摆风
-- 📋 鼠标悬停提示：显示10分钟/1小时/24小时最大/最小/平均功率
-- ⚙️ 设置对话框：配置设备 IP、Token，调整显示格式，启用空调控制
-- 🔗 支持断线自动重连
+1. **准备设备。** 在米家 App 中添加设备。需要控制空调时，先确认 App 能正常开关和调温。准备设备的局域网 IPv4 地址和 32 位十六进制 Token。如果还没有 Token，可参考第三方项目 [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor) 的说明。请勿公开 Token 或工具输出。
+2. **安装 DLL。** 在 TrafficMonitor 的插件管理中找到插件目录，完全退出 TrafficMonitor。升级时先备份旧文件，再将 `MijiaPower.dll` 放进程序的 `plugins` 目录。完整包已包含同一个 DLL。
+3. **配置设备。** 启动 TrafficMonitor，在插件管理中选择 **米家空调伴侣**，打开插件选项。填写 **设备 IP**、**Token** 和名称，点击 **测试连接**。看到当前功率后，按需勾选 **启用空调控制**，点击 **保存**。
+4. **显示到任务栏。** 在 TrafficMonitor 的任务栏显示项目中勾选 **米家插座功率** 和 **今日用电**。双击功率数值打开控制面板，也可从右键菜单的插件命令或插件选项中选择 **打开控制面板**。
 
----
+### 启用米家云同步（可选）
 
-## 图表与空调控制
+安装带 Tk 和 pip 的 Windows Python 3.13。解压完整包，在能看到 `MijiaPower.dll` 和 `cloud` 文件夹的目录里打开 PowerShell，以日常使用 TrafficMonitor 的 Windows 账号执行安装脚本。
 
-### 打开方式
-- **双击**任务栏上的功率数值 → 打开「图表与控制」面板
-- 右键 TrafficMonitor → 插件命令 → **打开控制面板**
-- 插件「选项」对话框中点击 **打开控制面板**
-
-### 功率图 / 电量图
-面板上方为两张图：**功率图（W）** 与 **电量图（度，按功率梯形积分）**。可用顶部按钮切换时间范围：10分钟 / 1小时 / 24小时 / 7天。图表每 2 秒自动刷新。
-> 电量图为本地按功率积分估算值，非设备电表读数；如需精确电量以米家 App 为准。
-
-### 空调控制
-面板下方为控制区。**首次使用前请在「选项」中勾选「启用空调控制」**。
-- **开关机**：走 miIO 旧协议 `set_power`（红外转发，最可靠）。
-- **温度 / 模式 / 风速 / 摆风**：走 lumi 空调伴侣旧协议 `get_model_and_state` + `send_cmd`（v1.2.0 起）。
-
-> ⚠️ `lumi.acpartner.mcn02` **不支持** MIoT SPEC `get_properties`/`set_properties` 走局域网（会返回错误码 -1）。本插件因此改用空调伴侣原生的 `get_model_and_state`（读取 AC 型号码与位编码状态串）+ `send_cmd`（下发控制码）来控温/模式/风速/摆风，与 homebridge-mi-acpartner 同一协议。开关机仍用 `set_power`。
-
-**状态串编码**（`get_model_and_state` 返回的第 2 个字符串）：
-```
-[2前缀][power][mode][fan][1-swing][temp(16进制2位)][led]...
-   位置:   2      3     4      5        6-7        8
-```
-设置时插件读取当前状态串，仅修改目标字段后用 `send_cmd` 下发 `model前缀 + 状态串尾段`。
-
-> ℹ️ `[ACMap]` 的 siid/piid 字段为早期 SPEC 方案保留，对 mcn02 旧协议模式不再使用，可忽略。
-
-面板上的 **测试指令** 按钮会读取一次状态：成功则显示当前 模式/温度/风速/摆风。
-
-> 🔍 排查：若调节仍无效，插件会在配置目录生成 `MijiaPower_debug.log`，记录每次 `get_model_and_state`/`send_cmd` 的原始请求与设备响应，可据此定位问题。
-
----
-
-## 🚀 快速安装
-
-1. **获取 IP 和 Token** → 使用 [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor/releases)
-2. **打开插件目录** → TrafficMonitor 右键 → 选项 → 常规设置 → 下滑找到插件管理 → 打开插件目录
-3. **放入 DLL** → 将 `MijiaPower.dll` 复制到目录内
-4. **重启 TrafficMonitor** → 完全退出后重新启动
-5. **填写配置** → 在插件选项中输入 IP 和 Token，点击"测试连接"
-
----
-
-## 配置说明
-
-首次使用需要配置设备信息：
-
-1. 在 TrafficMonitor 任务栏右键 → **选项**，或直接右键插件显示区域 → **选项**
-2. 填写以下内容：
-   - **设备 IP**：米家插座的局域网 IP 地址（如 `192.168.1.100`）
-   - **Token**：32位十六进制字符串（获取方法见下方）
-   - **名称**：设备昵称，显示在提示信息中
-3. 点击 **测试连接** 验证配置是否正确
-4. 点击 **确定** 保存并生效
-
-### 如何获取 Token
-
-#### 🌟 推荐方案：使用 Xiaomi Cloud Tokens Extractor
-
-最便捷和推荐的方法是使用以下项目，它可以自动从米家云提取所有设备的 Token 和 IP：
-
-**项目地址**: [Xiaomi-cloud-tokens-extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor)
-
-**使用步骤**：
-
-1. **下载工具**
-   - 访问 [Release 页面](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor/releases)
-   - 下载最新版本（Windows 用户下载 `.exe` 文件）
-
-2. **运行提取器**
-   ```
-   点击双击 .exe 文件运行
-   或在命令行中：
-   xiaomi_cloud_tokens_extractor.exe
-   ```
-
-3. **输入米家账户信息**
-   ```
-   Username: 你的米家账户（邮箱或手机号）
-   Password: 你的米家密码
-   Server:   China (中国用户选择此项)
-   ```
-
-4. **查看结果**
-   - 工具会自动列出所有米家设备
-   - 复制你的插座设备的 **IP** 和 **Token**
-   ```
-   设备名称: 客厅插座
-   Model:    cuco.plug.v3
-   IP:       192.168.1.100
-   Token:    a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6
-   ```
-
-5. **保存信息**
-   - 在记事本或文档中保存好 IP 和 Token
-   - ⚠️ Token 是敏感信息，请妥善保管，不要分享给他人
-
-#### 📖 其他获取方法
-
-如果上述方法不可用，也可以尝试：
-
-**方法 B - 使用 Python miio 工具**
-```bash
-# 安装 python-miio
-pip install python-miio
-
-# 提取所有设备的 Token
-python -m miio.extract_tokens
-
-# 会显示所有设备的信息
+```powershell
+.\cloud\install.ps1
 ```
 
-**方法 C - 使用 MiToolKit**
-- 项目地址: [MiToolKit](https://github.com/ultraicy/MiToolKit)
-- 下载运行后，选择"提取 Token"功能
-- 选择要提取的设备
+打开控制面板，点击 **米家云同步**，用米家 App 扫码。插件按 IP 匹配设备，若出现设备列表，请选中对应的空调伴侣。**升级云功能时也要重新运行安装脚本**，仅替换 DLL 不会更新云端用电窗口。
 
-**方法 D - 米家 APP 抓包提取**
-- 使用 Fiddler 或 Charles 代理
-- 在米家 APP 中操作设备
-- 在代理日志中查找相关请求
-- 从 JSON 响应中提取 Token 字段
+本地控制使用设备 Token，云同步使用小米账号授权。两者用途不同。安装位置、登录凭据和解绑方式见[云同步指南](cloud/README.md)。
 
----
+## 日常使用
 
-## 📖 使用教程
+| 想做什么 | 在哪里操作 |
+| --- | --- |
+| 查看瞬时功率和统计 | 在任务栏查看瓦数。鼠标悬停可看最近 10 分钟、1 小时和 24 小时的最高、最低及平均功率 |
+| 控制空调 | 面板顶部可开关机、设置 16–30 ℃、选择模式和风速、切换摆风。面板打开时约每 10 秒自动读取一次状态，也可点 **刷新** |
+| 看空调何时启动或降功率 | 选择 **10 分钟**、**1 小时**、**24 小时** 或 **本地7天**。鼠标移到曲线上，两张图会同时显示对应时刻的读数 |
+| 看最近哪天用电最多 | 选择 **云端7天**、**云端30天** 或 **按月** 查看柱状图。在 **米家云同步** 窗口点击 **用电量（度）** 表头可按用电量排序 |
+| 对比各月或导出明细 | 在云端用电窗口选择 **全部** 查看月度汇总，点击月份柱子展开每日记录。**导出 CSV** 可选当前范围或全部记录 |
+| 估算电费 | 在云端用电窗口底部点击 **设置电价** 或 **修改**，输入元/度。历史费用按当前单价重算，不区分峰谷或阶梯 |
 
-### 第一步：获取 IP 和 Token
+插件选项中还可以隐藏任务栏标签和 W 单位，或将功率显示精度设为 0、1、2 位小数。
 
-1. 下载 [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor/releases)
-2. 运行 `.exe` 文件
-3. 输入米家账户（邮箱/手机号）和密码，选择 China 服务器
-4. 等待提取完成，记录你的插座设备的 **IP** 和 **Token**
+### 怎样读懂电量
 
-### 第二步：安装插件
+- **实时功率（W）** 表示设备此刻的用电功率，来自局域网。插件默认每 3 秒采集一次，在选项中可调整为 1–60 秒。
+- **本地累计（度）** 从所选区间的第一个采样点开始估算。10 分钟视图使用实时采样，更长的视图使用每分钟保留的一个采样点。长时间断线的部分会留空。
+- **今日用电（度）** 统计当天用电。若本次同步拿到今天的米家数据，30 分钟内优先显示云端值，否则回退到本地估算。两种数据不会相加，面板右上角会标明来源。
 
-1. 右键 TrafficMonitor 任务栏 → **选项**
-2. 选择 **常规设置** → 下滑找到 **插件管理**
-3. 点击 **打开插件目录**
-4. 将 `MijiaPower.dll` 复制到打开的目录中
-5. **完全关闭 TrafficMonitor**，重新启动
+例如，控制面板示例中的 **4.68 度** 是米家当天的累计用电，**0.412 度** 是本地最近一小时的估算。两者的统计时段不同。
 
-### 第三步：配置插件
+## 常见问题
 
-1. 重启后，右键 TrafficMonitor → **选项**
-2. 左侧菜单选择 **MijiaPowerPlugin**
-3. 填写设备信息：
-   - **设备 IP**: 从第一步获取
-   - **Token**: 从第一步获取  
-   - **名称**: 自定义设备名称（如"客厅插座"）
-4. 点击 **测试连接** 验证
-5. 点击 **确定** 保存
+**关掉控制面板后还会记录吗？**
 
-![插件配置界面](image.png)
+会。只要 TrafficMonitor 仍在运行并且设备在线，后台就会继续采样。**启用功率历史记录** 默认开启，保留最近 10 分钟的实时采样和最多 7 天的分钟记录。电脑关机或休眠期间没有本地采样，云同步可以补回米家提供的每日总量，无法重建这段时间的功率曲线。
 
-### 配置选项说明
+**任务栏一直显示“未配置”或“连接中...”怎么办？**
 
-| 选项 | 说明 |
-|------|------|
-| 启用功率历史记录 | 开启后按分钟采样，保存7天数据 |
-| 显示"功率:"标签 | 任务栏是否显示"功率:"前缀 |
-| 显示 W 单位 | 数值后是否显示"W"单位符号 |
-| 采集间隔（秒） | 查询设备的时间间隔，建议 3-5 秒 |
-| 小数位数 | 显示精度：0=整数，1=一位小数，2=两位小数 |
+先在插件选项中测试连接。检查设备 IP 是否变化、Token 是否属于当前设备，以及电脑能否通过局域网 UDP 54321 端口访问设备。设备恢复在线后，插件会尝试重连。
 
----
+**能看到功率，但空调控制按钮不可用？**
 
-## 📖 详细使用教程
+确认已勾选 **启用空调控制** 并保存，然后重新打开控制面板。点击 **测试通信** 检查能否读取空调状态。能读取插座功率的设备未必支持空调指令。
 
-### 安装前检查清单
+**云端没有数据，或显示“本地估算”？**
 
-- ✅ TrafficMonitor 已安装（v1.74 或更高版本）
-- ✅ 米家账户可正常登录
-- ✅ 智能插座已添加到米家 APP
-- ✅ 智能插座与电脑在同一局域网
+打开 **米家云同步** 查看上次同步时间，点击 **立即同步**。若无法打开窗口，请检查是否运行了完整包中的安装脚本。若设备 IP 已变更，请更新插件设置，并在云端窗口退出登录后重新绑定。更多情况见[同步与排查](cloud/README.md#同步与排查)。
 
-### 完整安装和配置步骤
+**如何清除记录？**
 
-#### 第一步：获取设备 IP 和 Token
+插件选项中的 **清除历史** 会立即清空本地功率历史，无法撤销。云端窗口的 **退出登录** 会清除本机的云端会话、绑定和用电缓存。两项操作都不会删除米家服务器上的记录。
 
-1. 下载 [Xiaomi Cloud Tokens Extractor](https://github.com/PiotrMachowski/Xiaomi-cloud-tokens-extractor/releases)
+## 数据与隐私
 
-2. 运行 `.exe` 文件
+本地配置保存在 TrafficMonitor 提供的插件配置目录，常见位置为 `%APPDATA%\TrafficMonitor\plugins\`。设备 Token 保存在 `MijiaPower.ini` 中，本地曲线保存在 `MijiaPower_history.json` 和 `MijiaPower_history.json.recent` 中。可选云组件使用 `%LOCALAPPDATA%\MijiaPower\`。
 
-3. 输入米家账户信息：
-   ```
-   Username: 你的米家账号（邮箱/手机号）
-   Password: 你的米家密码
-   Server:   China
-   ```
+[反馈问题](https://github.com/SoYoungHa/mijia-acpartner2-tm/issues)时，请提供设备型号、插件版本、TrafficMonitor 版本和复现步骤。请勿上传配置文件、登录二维码或云端缓存，分享日志和截图前请遮盖敏感信息。
 
-4. 等待提取完成，找到你的插座设备：
-   ```
-   设备: 客厅插座
-   IP: 192.168.1.100
-   Token: a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6
-   ```
+## 从源码构建
 
-5. 用记事本记录下 **IP** 和 **Token**
+使用 Visual Studio 2022 的 C++ 桌面开发工具、MSVC v143 和 Windows SDK。在开发者命令提示符中进入仓库根目录，运行以下命令。
 
-#### 第二步：安装插件 DLL
-
-1. **找到 TrafficMonitor 目录**
-   - 通常在：`C:\Program Files\TrafficMonitor\`
-   - 或右键 TrafficMonitor 快捷方式 → 打开文件位置
-
-2. **创建 plugins 文件夹**（如果不存在）
-   ```
-   C:\Program Files\TrafficMonitor\plugins\
-   ```
-
-3. **放入 DLL 文件**
-   - 将 `MijiaPower.dll` 复制到 `plugins` 文件夹
-
-4. **完全关闭 TrafficMonitor**
-   - 右键任务栏图标 → 退出
-
-5. **重新启动 TrafficMonitor**
-
-#### 第三步：配置插件
-
-1. **打开插件选项**
-   - 右键 TrafficMonitor 任务栏区域 → 选项
-   - 或左侧菜单 → MijiaPowerPlugin → 选项
-
-2. **填写设备信息**
-   ```
-   设备 IP:  192.168.1.100    (从第一步获取)
-   Token:    a1b2c3d4...      (从第一步获取)
-   名称:     客厅插座          (可选，自定义名称)
-   ```
-
-3. **点击"测试连接"验证**
-   - 若显示连接成功 ✅ → 配置正确
-   - 若显示连接失败 ❌ → 重新检查 IP 和 Token
-
-4. **点击"确定"保存**
-
-#### 第四步：开始使用
-
-- 插件会立即显示实时功率
-- 可以看到任务栏中显示：`功率: XX.X W`
-- 鼠标悬停会显示详细的统计信息
-
-### 常见问题快速解决
-
-| 问题 | 症状 | 解决方案 |
-|------|------|---------|
-| 连接失败 | 显示"连接失败" | 检查 IP 和 Token 是否正确 |
-| 没有显示 | 看不到功率数值 | 确认 DLL 文件在 plugins 目录中 |
-| 数据异常 | 显示 0W 或错误值 | 检查设备是否开启，重启插件 |
-| Token 失败 | 工具无法提取 | 确保米家账户密码正确，网络正常 |
-
-### 高级配置选项
-
-安装完成后，可以在插件选项中调整：
-
-| 选项 | 默认值 | 推荐值 | 说明 |
-|------|--------|--------|------|
-| 启用历史记录 | 关闭 | 开启 | 记录功率数据用于分析 |
-| 显示功率标签 | 开启 | 开启 | 任务栏显示"功率:"文字 |
-| 显示 W 单位 | 开启 | 开启 | 数值后显示"W" |
-| 采集间隔(秒) | 3 | 3-5 | 越小更新越快，但消耗更多资源 |
-| 小数位数 | 1 | 1 | 显示精度（0-2位） |
-
----
-
-## 文件说明
-
-| 文件 | 说明 |
-|------|------|
-| `PluginInterface.h` | TrafficMonitor 插件接口定义 |
-| `MiioDevice.h/.cpp` | 纯C++ miIO协议实现（AES-128-CBC + UDP） |
-| `PowerHistory.h/.cpp` | 功率历史采样与统计 |
-| `PluginConfig.h/.cpp` | 插件配置（INI文件读写） |
-| `MijiaPowerPlugin.h/.cpp` | 插件主类（ITMPlugin/IPluginItem实现） |
-| `OptionsDlg.h/.cpp` | 设置对话框（纯Win32） |
-| `DashboardDlg.h/.cpp` | 图表 + 空调控制面板（纯Win32 + GDI） |
-| `pch.h/.cpp` | 预编译头 |
-
----
-
-## 配置文件位置
-
-插件配置文件默认保存在 TrafficMonitor 的插件配置目录：
-```
-%AppData%\TrafficMonitor\plugins\MijiaPower\
-  MijiaPower.ini          ← 设备信息和选项
-  MijiaPower_history.json ← 功率历史记录（如果启用）
+```bat
+msbuild MijiaPowerPlugin.sln /p:Configuration=Release /p:Platform=x64 /m
 ```
 
----
-
-## 注意事项
-
-1. 插件通过 UDP 协议（端口 54321）直接与设备通信，**设备必须与电脑在同一局域网**
-2. miIO 协议需要正确的 Token，错误的 Token 会导致连接失败
-3. 采集间隔不建议设置低于 2 秒，以免对设备造成过多请求
-4. 如果设备固件不支持 `siid=11,piid=2`（功率属性），请联系插件作者
-
----
-
-## 兼容的设备
-
-基于原项目 `mijia_plug` 的设备属性定义：
-
-| 属性 | siid | piid | 说明 |
-|------|------|------|------|
-| 开关 | 2 | 1 | 插座开关状态 |
-| 功率 | 11 | 2 | 当前功率（W） |
-| 能耗 | 11 | 1 | 累计用电量 |
-| 温度 | 12 | 2 | 插座温度 |
-
-已知兼容型号：`cuco.plug.v3`（米家智能插座3）
-
----
-
-## 开发依赖
-
-插件完全无第三方依赖，所有加密算法（AES-128-CBC、MD5）均为纯 C++ 实现，仅依赖 Windows 系统 API（ws2_32.lib、comctl32.lib）。
+输出文件为 `bin\Release\x64\MijiaPower.dll`。仓库的 [GitHub Actions 工作流](.github/workflows/build.yml) 也会构建 x64 DLL。云同步组件单独安装，参见[安装与离线测试](cloud/README.md)。
