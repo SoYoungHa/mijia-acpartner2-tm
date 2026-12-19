@@ -14,11 +14,15 @@
 using namespace Gdiplus;
 
 // ─── 控件 ID ───
-#define IDC_STATUS       2001
+#define IDC_BTN_CLOUD    2035
 #define IDC_BTN_10M      2010
 #define IDC_BTN_1H       2011
 #define IDC_BTN_24H      2012
 #define IDC_BTN_7D       2013
+#define IDC_CLOUD_WEEK   2014
+#define IDC_CLOUD_30     2015
+#define IDC_CLOUD_MONTH  2016
+static constexpr int CLOUD_WEEK=-7, CLOUD_30=-30, CLOUD_MONTH=-1;
 
 #define IDC_BTN_POWER    2020
 #define IDC_BTN_TDN      2021
@@ -167,10 +171,11 @@ static void LayoutControls(HWND window) {
     place(IDC_COMBO_FAN,496+3*step,119,90,36);
     place(IDC_BTN_SWING,w-138,119,100,36);
     place(IDC_STATIC_AC,142,76,w-480,30);
+    place(IDC_BTN_CLOUD,w-322,76,94,30);
     place(IDC_BTN_REFRESH,w-216,76,72,30);
     place(IDC_BTN_DIAG,w-130,76,92,30);
     place(IDC_STATIC_ERR,38,163,w-76,24);
-    for (int i=0;i<4;++i) place(IDC_BTN_10M+i,w-348+82*i,207,78,32);
+    for (int i=0;i<7;++i) place(IDC_BTN_10M+i,w-566+78*i,207,76,32);
     DeleteObject(old); DeleteObject(big); DeleteObject(title);
     // WS_CLIPCHILDREN excludes controls from the parent paint pass.
     RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
@@ -254,6 +259,7 @@ void CDashboardDlg::OnInitDialog(HWND hWnd, Ctx* ctx) {
     ctx->hFan = add(IDC_COMBO_FAN,L"—");
     ctx->hSwing = add(IDC_BTN_SWING,L"摆风 · 关");
     add(IDC_BTN_REFRESH,L"刷新");
+    add(IDC_BTN_CLOUD,L"米家云同步");
     add(IDC_BTN_DIAG,L"测试通信");
     DWORD label = SS_LEFT|SS_CENTERIMAGE|SS_ENDELLIPSIS|SS_NOPREFIX;
     ctx->hAcStatus = add(IDC_STATIC_AC,L"",L"STATIC",label);
@@ -261,7 +267,10 @@ void CDashboardDlg::OnInitDialog(HWND hWnd, Ctx* ctx) {
     add(IDC_BTN_10M,L"10 分钟");
     add(IDC_BTN_1H,L"1 小时");
     add(IDC_BTN_24H,L"24 小时");
-    add(IDC_BTN_7D,L"7 天");
+    add(IDC_BTN_7D,L"本地7天");
+    add(IDC_CLOUD_WEEK,L"云端7天");
+    add(IDC_CLOUD_30,L"云端30天");
+    add(IDC_CLOUD_MONTH,L"按月 ▾");
     if (!ctx->acEnabled) {
         SetHint(ctx, L"提示：在插件“选项”中勾选“启用空调控制”后即可使用控制面板。", false);
     }
@@ -402,6 +411,162 @@ static std::wstring Stamp(double ts, const wchar_t* fmt) {
     return buf;
 }
 
+// Calendar days are local midnights in the same China time zone as the cloud cache.
+// A missing day is never counted as zero, and today's partial total stays visible.
+template<class Label>
+static void DrawDaily(HDC dc, const Layout& l, const CMijiaPowerPlugin::CloudHistory& cloud,
+                      int range, const std::wstring& month, int hover, Label label) {
+    const int w=l.w, left=84, right=w-48, top=413, bottom=l.h-57;
+    auto& t=g_theme;
+    auto now=std::time(nullptr);
+    const auto today=Stamp((double)now,L"%Y%m%d");
+    std::wstring selected=month.empty()?today.substr(0,6):month;
+    std::wstring title=range==CLOUD_MONTH ? selected.substr(0,4)+L" 年 "+selected.substr(4)+L" 月" :
+        range==CLOUD_WEEK ? L"最近 7 天" : L"最近 30 天";
+    label(20,207,w-590,32,title,t.text,g_hFontTitle);
+    if (cloud.days.empty()) {
+        label(20,270,w-40,l.h-300,L"暂无米家记录，请点击上方「米家云同步」",t.sub,g_hFontTitle,DT_CENTER);
+        return;
+    }
+    tm date{};
+    localtime_s(&date,&now);
+    date.tm_hour=12;
+    date.tm_isdst=-1;
+    if (range==CLOUD_MONTH) {
+        date.tm_year=_wtoi(selected.substr(0,4).c_str())-1900;
+        date.tm_mon=_wtoi(selected.substr(4).c_str())-1;
+        date.tm_mday=1;
+    } else date.tm_mday+=range+1;
+    struct Day { std::wstring key, text; double value; };
+    std::vector<Day> days;
+    double sum=0, peak=0;
+    int valid=0;
+    for(int i=0;i<31;++i,++date.tm_mday) {
+        auto ts=(double)std::mktime(&date);
+        auto key=Stamp(ts,L"%Y%m%d");
+        if(key>today || (range==CLOUD_MONTH && key.substr(0,6)!=selected)) break;
+        auto it=cloud.days.find(key);
+        double v=it==cloud.days.end()?-1:it->second;
+        if(v>=0) { sum+=v; peak=std::max(peak,v); ++valid; }
+        days.push_back({key,Stamp(ts,L"%m/%d"),v});
+    }
+    int n=(int)days.size();
+    if(!n || !valid) {
+        label(20,300,w-40,80,L"这个时段暂无云端用电记录",t.sub,g_hFontTitle,DT_CENTER);
+        return;
+    }
+    auto valueFor=[&](const std::wstring& prefix) {
+        double total=0;
+        int count=0;
+        for(const auto& kv:cloud.days)
+            if(kv.first.compare(0,prefix.size(),prefix)==0) {total+=kv.second; ++count;}
+        return count ? Number(total,2)+L" 度" : std::wstring(L"—");
+    };
+    tm prev{};
+    localtime_s(&prev,&now);
+    prev.tm_mday=0;
+    auto lastMonth=Stamp((double)std::mktime(&prev),L"%Y%m");
+    std::wstring names[]={L"今日",L"昨日",L"本月累计",L"上月合计"};
+    std::wstring values[]={valueFor(today),valueFor(Stamp((double)now-86400,L"%Y%m%d")),
+        valueFor(today.substr(0,6)),valueFor(lastMonth)};
+    if(range==CLOUD_MONTH) {
+        auto high=std::max_element(days.begin(),days.end(),
+            [](const Day& a,const Day& b){ return a.value<b.value; });
+        names[0]=L"已记录用电";
+        names[1]=L"日均用电";
+        names[2]=L"单日最高 · "+high->text;
+        names[3]=cloud.rate>0?L"预估电费":L"有记录的天数";
+        values[0]=Number(sum,2)+L" 度";
+        values[1]=Number(sum/valid,2)+L" 度";
+        values[2]=Number(peak,2)+L" 度";
+        values[3]=cloud.rate>0?L"¥"+Number(sum*cloud.rate,2):std::to_wstring(valid)+L" 天";
+    }
+    int part=(w-40)/4;
+    int step=(right-left)/n;
+    auto mid=[&](int i){return left+(2*i+1)*(right-left)/(2*n);};
+    int focus=hover<left || hover>right ? -1 : std::min(n-1,(hover-left)*n/(right-left));
+    double interval=std::max(0.001,peak/4);
+    double base=std::pow(10.,std::floor(std::log10(interval)));
+    interval=std::ceil(interval/base)*base;
+    int ticks=bottom-top<105 ? 2 : 4;
+    {
+        Graphics g(dc);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.TranslateTransform((float)l.x,0);
+        g.ScaleTransform(l.scale,l.scale);
+        Panel(g,20,251,w-40,77,12,t.btnFace,t.cardBorder);
+        Panel(g,20,340,w-40,l.h-356,12,t.btnFace,t.cardBorder);
+        Pen grid(C(t.grid));
+        for(int i=1;i<4;++i) g.DrawLine(&grid,20+i*part,266,20+i*part,313);
+        for(int i=0;i<=ticks;++i) {
+            int y=bottom-i*(bottom-top)/ticks;
+            g.DrawLine(&grid,left,y,right,y);
+        }
+        int width=std::min(60,std::max(5,step*3/5));
+        for(int i=0;i<n;++i) {
+            int x=mid(i);
+            auto v=days[i].value;
+            if(i==focus) {
+                SolidBrush shade(C(t.powerLine,22));
+                g.FillRectangle(&shade,x-step/2,top,step,bottom-top);
+            }
+            COLORREF color=i==focus || days[i].key==today?t.energyLine:t.powerLine;
+            if(v<0) {
+                Pen missing(C(t.sub),1.5f);
+                g.DrawLine(&missing,x-3,bottom-5,x+3,bottom-5);
+                continue;
+            }
+            int height=std::max(2,(int)std::lround(v*(bottom-top)/(interval*4)));
+            SolidBrush bar(C(color,i==focus?255:220));
+            int x0=x-width/2, y0=bottom-height;
+            int radius=std::min({6,width/3,height/2});
+            if (radius<2) {
+                g.FillRectangle(&bar,x0,y0,width,height);
+            } else {
+                GraphicsPath shape;
+                int d=2*radius;
+                shape.AddArc(x0,y0,d,d,180,90);
+                shape.AddArc(x0+width-d,y0,d,d,270,90);
+                shape.AddLine(x0+width,bottom,x0,bottom);
+                shape.CloseFigure();
+                g.FillPath(&bar,&shape);
+            }
+        }
+    }
+    for(int i=0;i<4;++i) {
+        label(40+i*part,258,part-28,24,names[i],t.sub,g_hFont);
+        label(40+i*part,281,part-25,39,values[i],i?t.text:t.energyLine,g_hFontBig);
+    }
+    auto amount=[&](double v) {
+        if(v<0) return std::wstring(L"无记录");
+        auto str=Number(v,3)+L" 度";
+        if(cloud.rate>0) str+=L"   约 ¥"+Number(v*cloud.rate,2);
+        return str;
+    };
+    label(38,345,195,29,L"米家每日用电 · 度",t.text,g_hFontTitle);
+    std::wstring readout=focus<0?L"合计  "+amount(sum):days[focus].text+L"    "+amount(days[focus].value);
+    label(239,345,w-279,29,readout,t.powerLine,g_hFontTitle,DT_RIGHT);
+    auto info=std::to_wstring(valid)+L"/"+std::to_wstring(n)+L" 天有记录    日均 "+Number(sum/valid,3)+L" 度";
+    if(cloud.rate>0) info+=L"    单价 ¥"+Number(cloud.rate,4)+L"/度";
+    else info+=L"    可在米家云同步中设置电价";
+    label(38,374,w-280,22,info,t.sub,g_hFont);
+    label(w-250,374,210,22,L"同步于 "+Stamp((double)cloud.synced,L"%m/%d %H:%M"),t.sub,g_hFont,DT_RIGHT);
+    int precision=std::max(0,-(int)std::floor(std::log10(interval)));
+    for(int i=0;i<=ticks;++i)
+        label(25,bottom-i*(bottom-top)/ticks-11,left-34,22,Number(interval*4*i/ticks,precision),t.sub,g_hFont,DT_RIGHT);
+    int stride=std::max(1,(58+step-1)/step);
+    for(int i=0;i<n;++i) {
+        if(i==n-1 || (i%stride==0 && i+stride<=n-1))
+            label(mid(i)-32,bottom+4,64,26,days[i].text,t.sub,g_hFont,DT_CENTER);
+        if(n<=7 && days[i].value>=0 && bottom-top>125) {
+            int y=bottom-(int)(days[i].value*(bottom-top)/(interval*4));
+            bool inside=y-top<24;
+            label(mid(i)-35,inside?y+2:y-24,70,22,Number(days[i].value,2),
+                  inside?RGB(255,255,255):t.text,g_hFont,DT_CENTER);
+        }
+    }
+}
+
 void CDashboardDlg::DrawCharts(HWND window, Ctx* ctx) {
     PAINTSTRUCT ps;
     HDC dest = BeginPaint(window,&ps);
@@ -446,115 +611,123 @@ void CDashboardDlg::DrawCharts(HWND window, Ctx* ctx) {
     label(86,34,w-455,22,(online ? L"已连接   ·   " : L"未连接   ·   ")+cfg.deviceName,status,g_hFont);
     label(w-336,5,150,21,L"实时功率",t.sub,g_hFont);
     label(w-336,24,150,34,online ? Number(ctx->plugin->GetCurrentWatts(),1)+L" W" : L"—",t.powerLine,g_hFontBig);
-    label(w-150,5,136,21,L"今日用电",t.sub,g_hFont);
+    label(w-150,5,136,21,ctx->plugin->HasCloudToday()?L"今日 · 米家云端":L"今日 · 本地估算",t.sub,g_hFont);
     label(w-150,24,136,34,Number(ctx->plugin->GetTodayKwh(),2)+L" 度",t.energyLine,g_hFontBig);
     label(38,76,96,30,L"空调控制",t.text,g_hFontTitle);
-    label(20,207,100,32,L"用电趋势",t.text,g_hFontTitle);
 
-    const auto& history = ctx->plugin->GetHistory();
-    int win = ctx->winSec;
-    auto data = win==600 ? history.GetRecentSamples(win) : history.GetLongSamples(win/3600);
-    int left=94, right=w-64;
-    std::vector<double> energy(data.size());
-    double peak=0, duration=0;
-    const double gap = std::max(win==600 ? 10. : 125.,3.*cfg.updateIntervalSec);
-    for(size_t i=0;i<data.size();++i) {
-        peak = std::max(peak,data[i].watts);
-        if(!i) continue;
-        double dt = data[i].timestamp-data[i-1].timestamp;
-        energy[i]=energy[i-1];
-        if(dt>0 && dt<=gap) {
-            duration+=dt;
-            energy[i]+=(data[i-1].watts+data[i].watts)*dt/7200000.;
+
+    if (ctx->winSec<0) {
+        DrawDaily(dc,l,ctx->plugin->CloudDays(),ctx->winSec,ctx->month,ctx->hover,label);
+    } else {
+        const auto& history = ctx->plugin->GetHistory();
+        int win = ctx->winSec;
+        auto data = win==600 ? history.GetRecentSamples(win) : history.GetLongSamples(win/3600);
+        int left=94, right=w-64;
+        std::vector<double> energy(data.size());
+        double peak=0, duration=0;
+        const double gap = std::max(win==600 ? 10. : 125.,3.*cfg.updateIntervalSec);
+        for(size_t i=0;i<data.size();++i) {
+            peak = std::max(peak,data[i].watts);
+            if(!i) continue;
+            double dt = data[i].timestamp-data[i-1].timestamp;
+            energy[i]=energy[i-1];
+            if(dt>0 && dt<=gap) {
+                duration+=dt;
+                energy[i]+=(data[i-1].watts+data[i].watts)*dt/7200000.;
+            }
         }
-    }
-    double start = data.empty()?0:data.front().timestamp;
-    double span = data.empty()?0:data.back().timestamp-start;
-    bool inspect = !data.empty() && ctx->hover>=left && ctx->hover<=right;
-    size_t selected=0;
-    if(inspect) {
-        double target = start+span*(ctx->hover-left)/(right-left);
-        for(size_t i=1;i<data.size();++i)
-            if(std::abs(data[i].timestamp-target)<std::abs(data[selected].timestamp-target)) selected=i;
-    }
-    std::wstring hint = inspect ? Stamp(data[selected].timestamp,L"%m/%d  %H:%M:%S") :
-        data.empty()? L"等待采样" : L"悬停查看读数";
-    label(120,207,w-475,32,hint,t.sub,g_hFont);
-    for(int row=0;row<2;++row) {
-        int y=251+row*(h+10), top=y+54, bottom=y+h-32;
-        COLORREF accent = row?t.energyLine:t.powerLine;
-        double maxValue = row ? (energy.empty()?0:energy.back()) : peak;
-        double step = std::max(row?.001:1.,maxValue/4);
-        double base = pow(10.,floor(log10(step)));
-        step = ceil(step/base)*base;
-        int decimals = row ? std::max(0,-(int)floor(log10(step))) : 0;
-        auto value = [&](size_t i){return row ? energy[i] : data[i].watts;};
-        auto point = [&](size_t i){
-            return PointF((float)(left+(right-left)*(data[i].timestamp-start)/std::max(1.,span)),
-                (float)(bottom-(bottom-top)*value(i)/(4*step)));
-        };
-        {
-            Graphics g(dc);
-            g.SetSmoothingMode(SmoothingModeAntiAlias);
-            g.TranslateTransform((float)l.x,0);
-            g.ScaleTransform(l.scale,l.scale);
-            Panel(g,20,y,w-40,h,14,t.btnFace,t.cardBorder);
-            SolidBrush ink(C(accent));
-            g.FillEllipse(&ink,39,y+19,9,9);
-            Pen grid(C(t.grid));
-            for(int i=0;i<=4;++i) {
-                int gy=bottom-(bottom-top)*i/4;
-                g.DrawLine(&grid,left,gy,right,gy);
-            }
-            Pen line(C(accent),2.f);
-            line.SetLineJoin(LineJoinRound);
-            LinearGradientBrush fill(Point(left,top),Point(left,bottom+1),C(accent,78),C(accent,4));
-            std::vector<PointF> pts;
-            for(size_t i=0;i<data.size();++i) {
-                pts.push_back(point(i));
-                if(i+1<data.size() && data[i+1].timestamp-data[i].timestamp<=gap) continue;
-                int n=(int)pts.size();
-                if(n>1) {
-                    pts.emplace_back(pts.back().X,(float)bottom);
-                    pts.emplace_back(pts.front().X,(float)bottom);
-                    g.FillPolygon(&fill,pts.data(),n+2);
-                    g.DrawLines(&line,pts.data(),n);
-                } else g.FillEllipse(&ink,pts[0].X-2,pts[0].Y-2,4.f,4.f);
-                pts.clear();
-            }
-            if(!data.empty()) {
-                PointF p=point(inspect?selected:data.size()-1);
-                if(inspect) {
-                    Pen guide(C(accent,175),1.f);
-                    guide.SetDashStyle(DashStyleDash);
-                    g.DrawLine(&guide,p.X,(float)top,p.X,(float)bottom);
+        double start = data.empty()?0:data.front().timestamp;
+        double span = data.empty()?0:data.back().timestamp-start;
+        bool inspect = !data.empty() && ctx->hover>=left && ctx->hover<=right;
+        size_t selected=0;
+        if(inspect) {
+            double target = start+span*(ctx->hover-left)/(right-left);
+            for(size_t i=1;i<data.size();++i)
+                if(std::abs(data[i].timestamp-target)<std::abs(data[selected].timestamp-target)) selected=i;
+        }
+        std::wstring hint = inspect ? Stamp(data[selected].timestamp,L"%m/%d  %H:%M:%S") :
+            data.empty()? L"等待采样" : L"悬停查看读数";
+        if (inspect || w<810) label(20,207,w-590,32,inspect?hint:L"用电趋势",t.text,inspect?g_hFont:g_hFontTitle);
+        else {
+            label(20,207,92,32,L"用电趋势",t.text,g_hFontTitle);
+            label(115,207,w-690,32,hint,t.sub,g_hFont);
+        }
+        for(int row=0;row<2;++row) {
+            int y=251+row*(h+10), top=y+54, bottom=y+h-32;
+            COLORREF accent = row?t.energyLine:t.powerLine;
+            double maxValue = row ? (energy.empty()?0:energy.back()) : peak;
+            double step = std::max(row?.001:1.,maxValue/4);
+            double base = pow(10.,floor(log10(step)));
+            step = ceil(step/base)*base;
+            int decimals = row ? std::max(0,-(int)floor(log10(step))) : 0;
+            auto value = [&](size_t i){return row ? energy[i] : data[i].watts;};
+            auto point = [&](size_t i){
+                return PointF((float)(left+(right-left)*(data[i].timestamp-start)/std::max(1.,span)),
+                    (float)(bottom-(bottom-top)*value(i)/(4*step)));
+            };
+            {
+                Graphics g(dc);
+                g.SetSmoothingMode(SmoothingModeAntiAlias);
+                g.TranslateTransform((float)l.x,0);
+                g.ScaleTransform(l.scale,l.scale);
+                Panel(g,20,y,w-40,h,14,t.btnFace,t.cardBorder);
+                SolidBrush ink(C(accent));
+                g.FillEllipse(&ink,39,y+19,9,9);
+                Pen grid(C(t.grid));
+                for(int i=0;i<=4;++i) {
+                    int gy=bottom-(bottom-top)*i/4;
+                    g.DrawLine(&grid,left,gy,right,gy);
                 }
-                SolidBrush halo(C(accent,45));
-                g.FillEllipse(&halo,p.X-7,p.Y-7,14.f,14.f);
-                g.FillEllipse(&ink,p.X-3,p.Y-3,6.f,6.f);
+                Pen line(C(accent),2.f);
+                line.SetLineJoin(LineJoinRound);
+                LinearGradientBrush fill(Point(left,top),Point(left,bottom+1),C(accent,78),C(accent,4));
+                std::vector<PointF> pts;
+                for(size_t i=0;i<data.size();++i) {
+                    pts.push_back(point(i));
+                    if(i+1<data.size() && data[i+1].timestamp-data[i].timestamp<=gap) continue;
+                    int n=(int)pts.size();
+                    if(n>1) {
+                        pts.emplace_back(pts.back().X,(float)bottom);
+                        pts.emplace_back(pts.front().X,(float)bottom);
+                        g.FillPolygon(&fill,pts.data(),n+2);
+                        g.DrawLines(&line,pts.data(),n);
+                    } else g.FillEllipse(&ink,pts[0].X-2,pts[0].Y-2,4.f,4.f);
+                    pts.clear();
+                }
+                if(!data.empty()) {
+                    PointF p=point(inspect?selected:data.size()-1);
+                    if(inspect) {
+                        Pen guide(C(accent,175),1.f);
+                        guide.SetDashStyle(DashStyleDash);
+                        g.DrawLine(&guide,p.X,(float)top,p.X,(float)bottom);
+                    }
+                    SolidBrush halo(C(accent,45));
+                    g.FillEllipse(&halo,p.X-7,p.Y-7,14.f,14.f);
+                    g.FillEllipse(&ink,p.X-3,p.Y-3,6.f,6.f);
+                }
             }
-        }
-        label(57,y+7,140,32,row?L"累计用电 · 度":L"功率 · W",t.text,g_hFontTitle);
-        if(data.empty()) {
-            label(left,top-12,right-left,bottom-top+24,L"此时段暂无记录",t.sub,g_hFont,DT_CENTER);
-            continue;
-        }
-        std::wstring summary;
-        if(row) summary = L"有效采样 "+(duration>=3600 ? Number(duration/3600,1)+L" 小时" : Number(duration/60,1)+L" 分钟");
-        else summary = L"采样峰值 "+Number(peak,1)+L" W";
-        label(204,y+7,w-475,32,summary,t.sub,g_hFont);
-        std::wstring reading = inspect ? L"" : row ? L"区间估算  " : L"末次采样  ";
-        reading+=Number(value(inspect?selected:data.size()-1),row?3:1)+(row?L" 度":L" W");
-        label(w-260,y+7,220,32,reading,accent,g_hFontTitle,DT_RIGHT);
-        for(int i=0;i<=4;++i) {
-            if(bottom-top<90 && i%2) continue;
-            label(24,bottom-(bottom-top)*i/4-11,left-36,22,Number(i*step,decimals),t.sub,g_hFont,DT_RIGHT);
-        }
-        int ticks=std::min(6,(int)(span/((span<600)?1:60)));
-        for(int i=0;i<=ticks;++i) {
-            double u = ticks ? (double)i/ticks : 0;
-            label(left+(int)((right-left)*u)-50,bottom+3,100,25,
-                Stamp(start+span*u,span>=86400?L"%m/%d %H:%M":span<600?L"%H:%M:%S":L"%H:%M"),t.sub,g_hFont,DT_CENTER);
+            label(57,y+7,140,32,row?L"本地累计 · 度":L"功率 · W",t.text,g_hFontTitle);
+            if(data.empty()) {
+                label(left,top-12,right-left,bottom-top+24,L"此时段暂无记录",t.sub,g_hFont,DT_CENTER);
+                continue;
+            }
+            std::wstring summary;
+            if(row) summary = L"有效采样 "+(duration>=3600 ? Number(duration/3600,1)+L" 小时" : Number(duration/60,1)+L" 分钟");
+            else summary = L"采样峰值 "+Number(peak,1)+L" W";
+            label(204,y+7,w-475,32,summary,t.sub,g_hFont);
+            std::wstring reading = inspect ? L"" : row ? L"本地估算  " : L"末次采样  ";
+            reading+=Number(value(inspect?selected:data.size()-1),row?3:1)+(row?L" 度":L" W");
+            label(w-260,y+7,220,32,reading,accent,g_hFontTitle,DT_RIGHT);
+            for(int i=0;i<=4;++i) {
+                if(bottom-top<90 && i%2) continue;
+                label(24,bottom-(bottom-top)*i/4-11,left-36,22,Number(i*step,decimals),t.sub,g_hFont,DT_RIGHT);
+            }
+            int ticks=std::min(6,(int)(span/((span<600)?1:60)));
+            for(int i=0;i<=ticks;++i) {
+                double u = ticks ? (double)i/ticks : 0;
+                label(left+(int)((right-left)*u)-50,bottom+3,100,25,
+                    Stamp(start+span*u,span>=86400?L"%m/%d %H:%M":span<600?L"%H:%M:%S":L"%H:%M"),t.sub,g_hFont,DT_CENTER);
+            }
         }
     }
     BitBlt(dest,0,0,rc.right,rc.bottom,dc,0,0,SRCCOPY);
@@ -564,10 +737,10 @@ void CDashboardDlg::DrawCharts(HWND window, Ctx* ctx) {
     EndPaint(window,&ps);
 }
 
-static const int ranges[]={600,3600,86400,604800};
+static const int ranges[]={600,3600,86400,604800,CLOUD_WEEK,CLOUD_30,CLOUD_MONTH};
 static void DrawButton(LPDRAWITEMSTRUCT dis,int win) {
     int id=dis->CtlID;
-    bool tab=id>=IDC_BTN_10M && id<=IDC_BTN_7D;
+    bool tab=id>=IDC_BTN_10M && id<=IDC_CLOUD_MONTH;
     bool active=tab ? ranges[id-IDC_BTN_10M]==win : id==IDC_BTN_POWER;
     bool disabled=dis->itemState&ODS_DISABLED;
     auto& t=g_theme;
@@ -653,7 +826,35 @@ LRESULT CALLBACK CDashboardDlg::DlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             SetHint(ctx, waiting, false);
             RunAsync(hWnd, ctx, action);
         };
-        if (id == IDC_BTN_10M || id == IDC_BTN_1H || id == IDC_BTN_24H || id == IDC_BTN_7D) {
+        if (id == IDC_BTN_CLOUD) {
+            if (!plugin->LaunchCloud(true))
+                SetHint(ctx,L"无法打开云同步，请检查设备 IP 和云同步组件",true);
+            return 0;
+        }
+        if (id >= IDC_BTN_10M && id <= IDC_CLOUD_MONTH) {
+            if (id==IDC_CLOUD_MONTH) {
+                auto cloud=plugin->CloudDays();
+                std::vector<std::wstring> months;
+                for (auto it=cloud.days.rbegin(); it!=cloud.days.rend(); ++it) {
+                    auto month=it->first.substr(0,6);
+                    if (months.empty() || months.back()!=month) months.push_back(month);
+                }
+                if (!months.empty()) {
+                    HMENU menu=CreatePopupMenu();
+                    if (!menu) return 0;
+                    for (size_t i=0;i<months.size();++i) {
+                        const auto& m=months[i];
+                        std::wstring name=m.substr(0,4)+L" 年 "+m.substr(4)+L" 月";
+                        AppendMenuW(menu,MF_STRING|(m==ctx->month?MF_CHECKED:0),i+1,name.c_str());
+                    }
+                    RECT r;
+                    GetWindowRect(GetDlgItem(hWnd,id),&r);
+                    int n=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTALIGN,r.right,r.bottom,0,hWnd,nullptr);
+                    DestroyMenu(menu);
+                    if (!n || !IsWindow(hWnd)) return 0;
+                    ctx->month=months[n-1];
+                }
+            }
             ctx->winSec=ranges[id-IDC_BTN_10M];
             ctx->hover=-1;
             RedrawWindow(hWnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
@@ -746,7 +947,9 @@ LRESULT CALLBACK CDashboardDlg::DlgProc(HWND hWnd, UINT msg, WPARAM wParam, LPAR
             auto l=Measure(hWnd);
             int x=(int)(((short)LOWORD(lParam)-l.x)/l.scale);
             int y=(int)((short)HIWORD(lParam)/l.scale);
-            if(msg==WM_MOUSELEAVE || y<251 || x<94 || x>l.w-64) x=-1;
+            if (msg==WM_MOUSELEAVE || (ctx->winSec<0 ?
+                (y<413 || y>l.h-57 || x<84 || x>l.w-48) :
+                (y<251 || x<94 || x>l.w-64))) x=-1;
             if(ctx->hover!=x) {
                 if(ctx->hover<0) {
                     TRACKMOUSEEVENT e{sizeof(e),TME_LEAVE,hWnd,0};

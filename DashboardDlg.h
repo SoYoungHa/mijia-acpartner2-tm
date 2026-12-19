@@ -18,6 +18,7 @@ private:
         CMijiaPowerPlugin* plugin = nullptr;
         AcState             ac;
         int                 winSec = 3600;   // 当前图表时间窗（秒）
+        std::wstring        month; // YYYYMM
         int                 hover = -1;
         bool                acEnabled = false;
         bool                busy = false;       // 有指令正在后台执行

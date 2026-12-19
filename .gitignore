@@ -29,3 +29,13 @@ Thumbs.db
 
 # WorkBuddy 本地数据
 .workbuddy/
+
+# 云同步运行时数据
+__pycache__/
+*.pyc
+*.dpapi
+MijiaPower.ini
+MijiaPower_history.json*
+device.json
+energy.ini
+rate.txt

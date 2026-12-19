@@ -1,6 +1,7 @@
 // MijiaPowerPlugin.h - 插件主类声明
 #pragma once
 #include "pch.h"
+#include <tuple>
 #include "PluginInterface.h"
 #include "MiioDevice.h"
 #include "PowerHistory.h"
@@ -43,7 +44,7 @@ public:
     const wchar_t* GetItemId()              const override { return L"MijiaPowerKwh"; }
     const wchar_t* GetItemLableText()       const override;
     const wchar_t* GetItemValueText()       const override;
-    const wchar_t* GetItemValueSampleText() const override { return L"9.99度"; }
+    const wchar_t* GetItemValueSampleText() const override { return L"99.99度"; }
 
 private:
     class CMijiaPowerPlugin* m_plugin = nullptr;
@@ -103,7 +104,18 @@ public:
 
     // 供 CPowerItem / CEnergyItem 访问
     double         GetCurrentWatts()   const;
-    double         GetTodayKwh()       const { return m_todayWh.load() / 1000.0; }
+    double         GetTodayKwh() const;
+    struct CloudHistory {
+        std::map<std::wstring, double> days;
+        double rate = 0;
+        time_t synced = 0;
+    };
+    CloudHistory CloudDays() const {
+        std::lock_guard<std::mutex> guard(m_cloudLock);
+        return m_cloudHistory;
+    }
+    bool HasCloudToday() const;
+    bool LaunchCloud(bool interactive) const;
     bool           IsConnected()       const { return m_connected.load(); }
     const PowerHistory& GetHistory()   const { return m_history; }
 
@@ -138,6 +150,13 @@ private:
     std::atomic<double> m_currentWatts{ 0.0 };
 
     // 今日用电量（本地按功率积分）
+    // Independent daily total. Never persist it as the local integration baseline.
+    std::atomic<double> m_cloudKwh{ -1.0 };
+    std::atomic<time_t> m_cloudTime{ 0 };
+    mutable std::mutex m_cloudLock;
+    CloudHistory m_cloudHistory;
+    std::tuple<std::wstring,std::wstring,ULONGLONG,ULONGLONG> m_cloudRevision;
+    void ReadCloud();
     std::atomic<double> m_todayWh{ 0.0 };
     std::wstring        m_energyDate;
     int                 m_persistCnt = 0;

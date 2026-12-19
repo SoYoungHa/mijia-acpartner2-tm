@@ -110,7 +110,7 @@ const wchar_t* CEnergyItem::GetItemLableText() const {
 }
 
 const wchar_t* CEnergyItem::GetItemValueText() const {
-    if (!m_plugin || !m_plugin->IsConnected()) {
+    if (!m_plugin || (!m_plugin->IsConnected() && !m_plugin->HasCloudToday())) {
         m_valueText = L"--";
         return m_valueText.c_str();
     }
@@ -182,6 +182,9 @@ void CMijiaPowerPlugin::StartSampling() {
 }
 
 void CMijiaPowerPlugin::SampleLoop() {
+    ReadCloud();
+    LaunchCloud(false);
+    auto nextSync = std::chrono::steady_clock::now() + std::chrono::minutes(15);
     // 首次连接
     ConnectDevice();
 
@@ -189,6 +192,11 @@ void CMijiaPowerPlugin::SampleLoop() {
     while (!m_stopFlag) {
         Sleep(1000);
         elapsed++;
+        ReadCloud();
+        if (std::chrono::steady_clock::now() >= nextSync) {
+            LaunchCloud(false);
+            nextSync = std::chrono::steady_clock::now() + std::chrono::minutes(15);
+        }
 
         auto& cfg = ConfigManager::Instance().Get();
         int interval = cfg.updateIntervalSec;
@@ -286,6 +294,103 @@ std::wstring CMijiaPowerPlugin::TodayStr() {
     return buf;
 }
 
+namespace {
+std::wstring CloudRoot() {
+    wchar_t dir[MAX_PATH]{};
+    DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", dir, MAX_PATH);
+    return n && n < MAX_PATH ? std::wstring(dir) + L"\\MijiaPower\\" : L"";
+}
+}
+
+bool CMijiaPowerPlugin::LaunchCloud(bool interactive) const {
+    const auto root = CloudRoot();
+    const auto ip = ConfigManager::Instance().Get().deviceIp;
+    if (root.empty() || ip.empty() || ip.find_first_not_of(L"0123456789.") != std::wstring::npos)
+        return false;
+    if (!interactive && (GetFileAttributesW((root+L"account.dpapi").c_str()) == INVALID_FILE_ATTRIBUTES ||
+        GetFileAttributesW((root+L"device.json").c_str()) == INVALID_FILE_ATTRIBUTES)) return false;
+    auto exe = root + L"runtime\\Scripts\\pythonw.exe";
+    auto script = root + L"sync.py";
+    if (GetFileAttributesW(script.c_str()) == INVALID_FILE_ATTRIBUTES) return false;
+    std::wstring cmd = L"\"" + exe + L"\" -I \"" + script +
+                       (interactive ? L"\" --panel " : L"\" --sync ") + ip;
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), &cmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, root.c_str(), &si, &pi)) return false;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+}
+
+bool CMijiaPowerPlugin::HasCloudToday() const {
+    const auto stamp = m_cloudTime.load();
+    const auto now = std::time(nullptr);
+    if (stamp <= 0 || stamp > now || now-stamp > 1800) return false;
+    tm day{};
+    localtime_s(&day, &stamp);
+    wchar_t date[16]{};
+    wcsftime(date,16,L"%Y%m%d",&day);
+    return TodayStr()==date && m_cloudKwh.load() >= 0;
+}
+
+double CMijiaPowerPlugin::GetTodayKwh() const {
+    const double cloud = m_cloudKwh.load();
+    return cloud >= 0 && HasCloudToday() ? cloud : m_todayWh.load()/1000.;
+}
+
+void CMijiaPowerPlugin::ReadCloud() {
+    const auto root = CloudRoot();
+    const auto file = root + L"energy.ini";
+    CloudHistory cloud;
+    bool complete = true;
+    const auto address = ConfigManager::Instance().Get().deviceIp;
+    auto modified=[](const std::wstring& path) -> ULONGLONG {
+        WIN32_FILE_ATTRIBUTE_DATA attr{};
+        if(!GetFileAttributesExW(path.c_str(),GetFileExInfoStandard,&attr)) return 0;
+        return (static_cast<ULONGLONG>(attr.ftLastWriteTime.dwHighDateTime)<<32)
+            | attr.ftLastWriteTime.dwLowDateTime;
+    };
+    auto revision=std::make_tuple(address,TodayStr(),modified(file),modified(root+L"rate.txt"));
+    if(revision==m_cloudRevision) return;
+    if (!root.empty() && !address.empty()) {
+        std::ifstream input(file.c_str());
+        std::string line;
+        bool matched = false;
+        while (std::getline(input,line)) {
+            auto pos = line.find('=');
+            if (pos == std::string::npos) continue;
+            std::wstring key(line.begin(),line.begin()+pos);
+            std::string raw = line.substr(pos+1);
+            if (key==L"ip") {
+                matched = address == std::wstring(raw.begin(),raw.end());
+                continue;
+            }
+            std::istringstream value(raw);
+            value.imbue(std::locale::classic());
+            if (key==L"synced") value >> cloud.synced;
+            else if (key.size()==8 && key.find_first_not_of(L"0123456789")==std::wstring::npos) {
+                double n;
+                if ((value>>n) && value.eof() && n>=0 && n<=150) cloud.days[key]=n;
+            }
+        }
+        if (!input.eof() && std::get<2>(revision)) complete=false;
+        if (!matched || cloud.synced<=0) cloud = {};
+        std::ifstream price((root+L"rate.txt").c_str());
+        price.imbue(std::locale::classic());
+        double rate;
+        if ((price>>rate) && rate>0 && rate<=100) cloud.rate=rate;
+        if (!price && std::get<3>(revision)) complete=false;
+    }
+    if (complete) m_cloudRevision=revision;
+    const auto it = cloud.days.find(TodayStr());
+    m_cloudKwh = it==cloud.days.end() ? -1 : it->second;
+    m_cloudTime = cloud.synced;
+    std::lock_guard<std::mutex> guard(m_cloudLock);
+    m_cloudHistory = std::move(cloud);
+}
+
 void CMijiaPowerPlugin::InitEnergy() {
     auto& cfg = ConfigManager::Instance().Get();
     std::wstring today = TodayStr();
@@ -353,7 +458,7 @@ const wchar_t* CMijiaPowerPlugin::GetInfo(PluginInfoIndex index) {
     case TMI_AUTHOR:      return L"MijiaPlug";
     case TMI_COPYRIGHT:   return L"2024 MijiaPlug";
     case TMI_URL:         return L"";
-    case TMI_VERSION:     return L"1.5.0";
+    case TMI_VERSION:     return L"1.7.0";
     default:              return L"";
     }
 }
@@ -583,6 +688,8 @@ const wchar_t* CMijiaPowerPlugin::GetTooltipInfo() {
 
     std::wostringstream oss;
     oss << L"【" << cfg.deviceName << L"】";
+    oss << L"\n今日用电：" << std::fixed << std::setprecision(2) << GetTodayKwh()
+        << (HasCloudToday() ? L" 度（米家云端）" : L" 度（本地估算）");
     if (!m_connected) {
         oss << L"\n状态：未连接";
         if (!cfg.deviceIp.empty())
@@ -591,7 +698,7 @@ const wchar_t* CMijiaPowerPlugin::GetTooltipInfo() {
         double w = m_currentWatts.load();
         oss << std::fixed << std::setprecision(1);
         oss << L"\n当前功率：" << w << L" W";
-        oss << L"\n今日用电：" << std::setprecision(2) << (m_todayWh.load() / 1000.0) << L" 度";
+
 
         if (cfg.enableRecording) {
             auto st10m = m_history.GetStats(600);
